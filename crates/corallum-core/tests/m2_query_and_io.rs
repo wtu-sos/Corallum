@@ -1,0 +1,155 @@
+mod common;
+
+use common::TestRepo;
+use corallum_core::blame::{file_blame, file_history};
+use corallum_core::cli::CliRunner;
+use corallum_core::gix_repo::{GixRepo, WalkScope};
+use corallum_core::patch_io::{ArchiveFormat, am_patch, export_archive, format_patch};
+use corallum_core::search::{CommitSearchFilter, search_commits};
+use corallum_core::submodule::{SubmoduleState, list_submodules, submodule_update};
+use corallum_core::tree::{TreeEntryKind, list_tree_entries, read_blob};
+
+fn runner() -> CliRunner {
+    CliRunner::new(corallum_platform::default_platform())
+}
+
+#[test]
+fn search_commits_filters_by_grep_author_and_path() {
+    let repo = TestRepo::init();
+    repo.git_ok(&["config", "user.name", "Alice"]);
+    repo.commit_file("src/main.rs", "fn main() {}\n", "feat: initial main");
+    repo.git_ok(&["config", "user.name", "Bob"]);
+    repo.commit_file("src/main.rs", "fn main() { /* fix */ }\n", "fix: bob patch");
+    repo.git_ok(&["config", "user.name", "Alice"]);
+    repo.commit_file("src/main.rs", "fn main() { /* v2 */ }\n", "fix: alice bug");
+    repo.commit_file("README.md", "# doc\n", "fix: doc typo");
+
+    let r = runner();
+    let filter = CommitSearchFilter {
+        grep: "fix".to_string(),
+        author: "Alice".to_string(),
+        path: "src/main.rs".to_string(),
+        since: String::new(),
+        until: String::new(),
+        scope: WalkScope::HeadOnly,
+    };
+    let page = search_commits(&r, repo.path(), &filter, 0, 20, None).expect("search");
+    assert_eq!(page.commits.len(), 1);
+    assert_eq!(page.commits[0].summary, "fix: alice bug");
+    assert!(!page.has_more);
+}
+
+#[test]
+fn file_history_follows_rename_and_blame_drills_to_previous_commit() {
+    let repo = TestRepo::init();
+    let c1 = repo.commit_file("old.txt", "line1\nline2\n", "create old");
+    repo.git_ok(&["mv", "old.txt", "new.txt"]);
+    let c2 = repo.commit_all("rename old to new");
+    let c3 = repo.commit_file("new.txt", "line1\nline2 edited\n", "edit new");
+
+    let r = runner();
+    let history = file_history(&r, repo.path(), "new.txt", 20).expect("file history");
+    assert!(history.len() >= 3);
+    assert_eq!(history[0].commit_id, c3);
+    assert_eq!(history[0].path_at_commit, "new.txt");
+    assert_eq!(history[1].commit_id, c2);
+    assert!(
+        history
+            .iter()
+            .any(|h| h.commit_id == c1 && h.path_at_commit == "old.txt")
+    );
+
+    let blame = file_blame(&r, repo.path(), "new.txt", None).expect("blame HEAD");
+    assert_eq!(blame.len(), 2);
+    assert_eq!(blame[0].commit_id, c1);
+    assert_eq!(blame[1].commit_id, c3);
+    let prev = blame[1]
+        .previous_commit
+        .as_deref()
+        .expect("previous commit for line 2");
+
+    let older = file_blame(&r, repo.path(), "new.txt", Some(prev)).expect("drill blame");
+    assert_eq!(older[1].content, "line2");
+}
+
+#[test]
+fn gix_tree_browser_reads_historical_deleted_file() {
+    let repo = TestRepo::init();
+    let c1 = repo.commit_file("dir/deleted.txt", "secret history\n", "add deleted file");
+    repo.write_file("keep.txt", "stay\n");
+    std::fs::remove_file(repo.path().join("dir/deleted.txt")).unwrap();
+    repo.commit_all("remove file");
+
+    let gix = GixRepo::discover(repo.path()).expect("discover");
+    let root = list_tree_entries(&gix, &c1, "").expect("root tree");
+    assert!(
+        root.iter()
+            .any(|e| e.name == "dir" && e.kind == TreeEntryKind::Directory)
+    );
+
+    let sub = list_tree_entries(&gix, &c1, "dir").expect("sub tree");
+    assert_eq!(sub.len(), 1);
+    assert_eq!(sub[0].name, "deleted.txt");
+    assert_eq!(sub[0].kind, TreeEntryKind::File);
+
+    let blob = read_blob(&gix, &c1, "dir/deleted.txt", 1024).expect("blob");
+    assert!(!blob.is_binary);
+    assert!(!blob.is_truncated);
+    assert_eq!(blob.as_text(), "secret history\n");
+}
+
+#[test]
+fn format_patch_am_and_archive_export() {
+    let repo_a = TestRepo::init();
+    repo_a.commit_file("base.txt", "base\n", "base");
+    let c2 = repo_a.commit_file("feat.txt", "patch body\n", "feat: exported patch");
+
+    let patch_dir = tempfile::tempdir().expect("patch dir");
+    let r = runner();
+    let patches = format_patch(&r, repo_a.path(), &c2, patch_dir.path()).expect("format-patch");
+    assert_eq!(patches.len(), 1);
+    assert!(patches[0].is_file());
+
+    // Archive export to zip.
+    let zip_path = patch_dir.path().join("snapshot.zip");
+    export_archive(&r, repo_a.path(), "HEAD", ArchiveFormat::Zip, &zip_path)
+        .expect("export archive");
+    assert!(std::fs::metadata(&zip_path).unwrap().len() > 0);
+
+    // Apply exported patch to repo_b via `git am`.
+    let repo_b = TestRepo::init();
+    repo_b.commit_file("base.txt", "base\n", "base");
+    am_patch(&r, repo_b.path(), &patches[0]).expect("am patch");
+    assert_eq!(
+        std::fs::read_to_string(repo_b.path().join("feat.txt")).unwrap(),
+        "patch body\n"
+    );
+}
+
+#[test]
+fn submodule_listing_and_update() {
+    let child = TestRepo::init();
+    child.commit_file("lib.txt", "submodule content\n", "child init");
+
+    let parent = TestRepo::init();
+    parent.commit_file("README.md", "parent\n", "parent init");
+    let child_url = child.path().to_string_lossy().replace('\\', "/");
+    parent.git_ok(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        &child_url,
+        "deps/child",
+    ]);
+    parent.commit_all("add submodule");
+
+    let r = runner();
+    let subs = list_submodules(&r, parent.path()).expect("list submodules");
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].path, "deps/child");
+    assert_eq!(subs[0].state, SubmoduleState::Clean);
+    assert!(subs[0].url.is_some());
+
+    submodule_update(&r, parent.path(), Some("deps/child"), true, true).expect("submodule update");
+}

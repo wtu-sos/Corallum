@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{PlatformError, PlatformServices, TerminalProgram, find_on_path};
+use crate::{ExternalToolPreset, PlatformError, PlatformServices, TerminalProgram, find_on_path};
 
 /// Minimal platform implementation for macOS / Linux.
 #[derive(Debug, Clone)]
@@ -144,5 +144,80 @@ impl PlatformServices for FallbackPlatformServices {
                 program: terminal.program.display().to_string(),
                 source,
             })
+    }
+
+    fn detect_external_tools(&self) -> Vec<ExternalToolPreset> {
+        let mut tools = Vec::new();
+        if let Some(program) = find_on_path("code") {
+            tools.push(ExternalToolPreset {
+                id: "vscode".to_string(),
+                name: "VS Code".to_string(),
+                program,
+                diff_args: vec![
+                    "--wait".into(),
+                    "--diff".into(),
+                    "$LOCAL".into(),
+                    "$REMOTE".into(),
+                ],
+                merge_args: vec![
+                    "--wait".into(),
+                    "--merge".into(),
+                    "$REMOTE".into(),
+                    "$LOCAL".into(),
+                    "$BASE".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: true,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+        tools
+    }
+
+    fn launch_external_detached(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<(), PlatformError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|source| PlatformError::Launch {
+                program: program.display().to_string(),
+                source,
+            })
+    }
+
+    fn run_external_wait(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<Option<i32>, PlatformError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        let status = command.status().map_err(|source| PlatformError::Launch {
+            program: program.display().to_string(),
+            source,
+        })?;
+        Ok(status.code())
     }
 }

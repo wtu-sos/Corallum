@@ -9,6 +9,7 @@ description = "GPUI + gpui-component desktop UI for Corallum"
 [dependencies]
 gpui-kit.workspace = true
 chrono.workspace = true
+uuid.workspace = true
 corallum-core.workspace = true
 corallum-platform.workspace = true
 corallum-workspace.workspace = true

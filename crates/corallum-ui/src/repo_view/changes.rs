@@ -1,14 +1,14 @@
 //! Working tree changes view: staged / unstaged / untracked file lists with
 //! file-level actions and the commit / amend composer.
 
-use std::sync::Arc;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use corallum_core::advanced_ops;
+use corallum_core::external_tools;
 use corallum_core::ops::{self, DiscardTarget};
 use corallum_core::status::{StatusEntry, WorkingTreeStatus};
 use corallum_workspace::RefreshScope;
@@ -16,6 +16,7 @@ use corallum_workspace::RefreshScope;
 use super::{DiffSelection, RepoView};
 use crate::app_state::AppState;
 use crate::dialogs;
+use crate::i18n;
 use crate::widgets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,7 @@ impl RepoView {
         let mut column = v_flex().gap_3().p_3();
 
         if !status.conflicted.is_empty() {
+            let lang = AppState::language(cx);
             let mut section = v_flex()
                 .gap_1()
                 .p_2()
@@ -71,12 +73,83 @@ impl RepoView {
                     danger,
                 ));
             for entry in &status.conflicted {
+                let p_ours = entry.path.clone();
+                let p_theirs = entry.path.clone();
+                let p_resolve = entry.path.clone();
+                let p_merge = entry.path.clone();
                 section = section.child(
                     h_flex()
-                        .gap_2()
+                        .w_full()
+                        .gap_1()
                         .items_center()
+                        .flex_wrap()
                         .child(widgets::chip(entry.code(), danger, primary_fg))
-                        .child(div().text_sm().child(entry.path.clone())),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .child(entry.path.clone()),
+                        )
+                        .child(
+                            Button::new(format!("conflict-merge:{}:{}", self.id, entry.path))
+                                .outline()
+                                .compact()
+                                .label(i18n::t(lang, "conflict.external_merge"))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.launch_merge_for_path(p_merge.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("conflict-ours:{}:{}", self.id, entry.path))
+                                .ghost()
+                                .compact()
+                                .label(i18n::t(lang, "conflict.ours"))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    let p = p_ours.clone();
+                                    this.run_simple_op("采纳 Ours", cx, move |runner, root| {
+                                        advanced_ops::checkout_ours(&runner, &root, &p)
+                                            .and_then(|()| {
+                                                advanced_ops::mark_resolved(&runner, &root, &p)
+                                            })
+                                            .map_err(|err| err.to_string())
+                                    });
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("conflict-theirs:{}:{}", self.id, entry.path))
+                                .ghost()
+                                .compact()
+                                .label(i18n::t(lang, "conflict.theirs"))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    let p = p_theirs.clone();
+                                    this.run_simple_op("采纳 Theirs", cx, move |runner, root| {
+                                        advanced_ops::checkout_theirs(&runner, &root, &p)
+                                            .and_then(|()| {
+                                                advanced_ops::mark_resolved(&runner, &root, &p)
+                                            })
+                                            .map_err(|err| err.to_string())
+                                    });
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("conflict-done:{}:{}", self.id, entry.path))
+                                .primary()
+                                .compact()
+                                .label(i18n::t(lang, "conflict.resolved"))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    let p = p_resolve.clone();
+                                    this.run_simple_op(
+                                        "标记已解决",
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::mark_resolved(&runner, &root, &p)
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
+                                })),
+                        ),
                 );
             }
             column = column.child(section);
@@ -578,11 +651,20 @@ impl RepoView {
         let draft = self.message_input.read(cx).value().to_string();
         self.pre_amend_draft = Some(draft);
         self.amend_mode = true;
-        let gix = Arc::clone(&self.repo.read(cx).gix);
+        let gix_cache = AppState::gix_cache(cx);
+        let (repo_key, root) = {
+            let repo = self.repo.read(cx);
+            (repo.repo_key.clone(), repo.root.clone())
+        };
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { gix.get_commit(&head_oid).map_err(|err| err.to_string()) })
+                .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&repo_key, &root)
+                        .map_err(|err| err.to_string())?;
+                    gix.get_commit(&head_oid).map_err(|err| err.to_string())
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -613,6 +695,53 @@ impl RepoView {
             state.set_value(draft.as_str(), window, cx);
         });
         cx.notify();
+    }
+
+    fn launch_merge_for_path(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        let Some((program, args)) = AppState::resolve_merge_tool(cx) else {
+            self.notice = Some(("未检测到外部合并工具，请在“设置”中配置。".to_string(), true));
+            cx.notify();
+            return;
+        };
+        let runner = AppState::runner(cx);
+        let platform = AppState::platform(cx);
+        let root = self.repo.read(cx).root.clone();
+        self.set_busy(Some("等待外部合并工具退出…"), cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    external_tools::launch_external_merge(
+                        &runner, &*platform, &root, &rel_path, &program, &args,
+                    )
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_label = None;
+                match result {
+                    Ok(res) if res.conflict_markers_cleared => {
+                        this.notice = Some((
+                            "外部合并完成（未检测到冲突标记），可点击“标记已解决”。".to_string(),
+                            false,
+                        ));
+                    }
+                    Ok(_) => {
+                        this.notice = Some((
+                            "外部合并工具已退出，但文件中仍检测到冲突标记。".to_string(),
+                            true,
+                        ));
+                    }
+                    Err(err) => {
+                        this.notice = Some((format!("启动外部合并工具失败：{err}"), true));
+                    }
+                }
+                this.repo
+                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn do_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

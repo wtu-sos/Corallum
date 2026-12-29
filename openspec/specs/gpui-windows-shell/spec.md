@@ -4,11 +4,16 @@
 TBD - created by archiving change m0-foundation-spike. Update Purpose after archive.
 ## Requirements
 ### Requirement: Runnable Windows 11 GPUI and gpui-component desktop shell
-`corallum-app` and `corallum-ui` SHALL build and launch on Windows 11 using `gpui` (DirectX 11 backend) and `gpui-component`, rendering a resizable daily-driver desktop workbench with a top header/tab bar (Repository Manager entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window), a resizable three-pane `RepoView` (left Branches/Tags/Stashes/Remotes sidebar, center Commit Graph / Working Tree Changes switcher, right Commit Details & Diff Inspector), and a collapsible bottom Command Log drawer.
+`corallum-app` and `corallum-ui` SHALL build and launch on Windows 11 using `gpui` (DirectX 11 backend) and `gpui-component`, rendering a resizable desktop workbench with:
+- A top header/tab bar (Workspace switcher, Repositories panel toggle, Repository Manager entry, Command Palette `Ctrl+P` trigger, Settings/i18n entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window);
+- An optional collapsible left Workspace Repositories panel with live status badges;
+- A resizable three-pane `RepoView` (left Branches/Tags/Stashes/Submodules/Remotes sidebar, center Commit Graph with filter bar / Working Tree Changes / Reflog switcher + in-progress operation banner, right Commit Details / Diff Inspector with Hunk & Line staging / File History / Blame / File Tree views);
+- A modal Command Palette overlay and global keyboard shortcuts;
+- A collapsible bottom Command Log drawer.
 
 #### Scenario: Launching the application displays the Repository Manager or initial repository workbench
 - **WHEN** the user starts `corallum.exe` on Windows 11 without arguments (or with a valid local repository path argument)
-- **THEN** the window SHALL open cleanly using the GPUI DX11 renderer showing either the Repository Manager / Recent view (when no repo argument is given and no prior tabs exist) or the three-pane `RepoView` for the requested repository, with no console window popups
+- **THEN** the window SHALL open cleanly using the GPUI DX11 renderer showing either the Repository Manager / Recent view (when no repo argument is given and no prior tabs exist) or the three-pane `RepoView` for the requested repository alongside the restored Workspace Repositories panel and configured language/theme, with no console window popups
 
 ### Requirement: Multi-tab and multi-window lifecycle verification
 The shell SHALL allow users to open, switch between, and close multiple repository tabs with preserved per-tab `RepoView` state (selected commit/file, active mode, diff mode, draft commit message), and spawn/close additional independent GPUI windows without crashing the remaining windows. Multiple tabs or windows displaying the same repository MUST share a single `RepoEntity` via `RepoRegistry`.

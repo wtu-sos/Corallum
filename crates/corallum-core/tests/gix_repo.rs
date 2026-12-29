@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use common::TestRepo;
 use corallum_core::gix_repo::{
-    CommitSummary, GixRepo, HeadInfo, RefBadgeKind, RefInfo, RepoError, RevwalkCursor, WalkScope,
+    CommitSummary, GixHandleCache, GixRepo, HeadInfo, RefBadgeKind, RefInfo, RepoError,
+    RevwalkCursor, WalkScope,
 };
 
 fn canonical(path: &Path) -> std::path::PathBuf {
@@ -497,4 +498,52 @@ fn large_history_5000_commits_paginates_with_cached_walk_baseline() {
         second_elapsed < Duration::from_secs(5),
         "cached next page took too long: {second_elapsed:?}"
     );
+}
+
+#[test]
+fn gix_handle_cache_evicts_lru_and_reopens_transparently() {
+    let repos: Vec<TestRepo> = (0..15).map(|_| TestRepo::init()).collect();
+    let cache = GixHandleCache::new(12);
+    assert_eq!(cache.capacity(), 12);
+
+    // Open repos 0..12.
+    for (idx, repo) in repos.iter().enumerate().take(12) {
+        let key = format!("repo-{idx}");
+        let _ = cache.get_or_open(&key, repo.path()).expect("open repo");
+    }
+    assert_eq!(cache.len(), 12);
+
+    // Touch repo-0 so it becomes MRU and repo-1 becomes LRU.
+    let zero_first = cache.get_or_open("repo-0", repos[0].path()).expect("hit");
+    let zero_second = cache.get_or_open("repo-0", repos[0].path()).expect("hit2");
+    assert!(std::sync::Arc::ptr_eq(&zero_first, &zero_second));
+
+    // Open repos 12, 13, 14 -> should evict repo-1, repo-2, repo-3.
+    for (idx, repo) in repos.iter().enumerate().skip(12) {
+        let key = format!("repo-{idx}");
+        let _ = cache.get_or_open(&key, repo.path()).expect("open repo");
+    }
+    assert_eq!(cache.len(), 12);
+    assert!(cache.contains_key("repo-0"), "promoted repo-0 must remain");
+    assert!(!cache.contains_key("repo-1"));
+    assert!(!cache.contains_key("repo-2"));
+    assert!(!cache.contains_key("repo-3"));
+    assert!(cache.contains_key("repo-4"));
+    assert!(cache.contains_key("repo-14"));
+
+    // Evicted repo transparently reopens.
+    let reopened = cache
+        .get_or_open("repo-1", repos[1].path())
+        .expect("reopen repo-1");
+    assert!(reopened.git_dir().is_dir());
+    assert_eq!(cache.len(), 12);
+    assert!(cache.contains_key("repo-1"));
+    assert!(!cache.contains_key("repo-4"));
+
+    // Explicit evict & clear.
+    assert!(cache.evict("repo-1"));
+    assert!(!cache.evict("repo-1"));
+    assert_eq!(cache.len(), 11);
+    cache.clear();
+    assert!(cache.is_empty());
 }

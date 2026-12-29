@@ -1,0 +1,272 @@
+//! User configuration persisted to `<config_dir>/config.toml`.
+//!
+//! Stores UI language, external tool presets/templates, and custom scripts with
+//! safe per-argument placeholder expansion (never via shell concatenation).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Supported UI language identifier (`zh-CN` default, `en-US`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AppLanguage {
+    /// Simplified Chinese (default).
+    #[default]
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    /// English (US).
+    #[serde(rename = "en-US")]
+    EnUs,
+}
+
+impl AppLanguage {
+    /// BCP 47 tag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            AppLanguage::ZhCn => "zh-CN",
+            AppLanguage::EnUs => "en-US",
+        }
+    }
+
+    /// Display label in its native name.
+    pub fn label(self) -> &'static str {
+        match self {
+            AppLanguage::ZhCn => "简体中文",
+            AppLanguage::EnUs => "English",
+        }
+    }
+}
+
+/// Configured external tool entry (either a detected preset id or custom
+/// executable + argument template).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolSetting {
+    /// Preset identifier (e.g. `"vscode"`, `"bcompare"`, `"kdiff3"`, `"winmerge"`,
+    /// `"p4merge"`, or `"custom"`).
+    #[serde(default)]
+    pub preset_id: String,
+    /// Explicit executable path (overrides auto-detected preset when non-empty).
+    #[serde(default)]
+    pub program: String,
+    /// Optional custom argument template (`$BASE`, `$LOCAL`, `$REMOTE`, `$MERGED`).
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// User-defined custom script triggerable from menus and the Command Palette.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomScript {
+    /// Stable identifier.
+    #[serde(default = "new_script_id")]
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Executable program name or path.
+    pub command: String,
+    /// Argument list supporting `{repo}`, `{branch}`, `{commit}`, `{file}`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Show inside repository context menus.
+    #[serde(default = "default_true")]
+    pub show_in_menu: bool,
+    /// Show inside `Ctrl+P` Command Palette.
+    #[serde(default = "default_true")]
+    pub show_in_palette: bool,
+}
+
+fn new_script_id() -> String {
+    Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Values substituted into [`CustomScript::args`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptContext {
+    /// Active repository root path (`{repo}`).
+    pub repo: String,
+    /// Active branch name (`{branch}`).
+    pub branch: String,
+    /// Selected commit OID (`{commit}`).
+    pub commit: String,
+    /// Selected file path (`{file}`).
+    pub file: String,
+}
+
+impl CustomScript {
+    /// Expand placeholders per-argument without shell interpolation.
+    pub fn expand_args(&self, ctx: &ScriptContext) -> Vec<String> {
+        self.args
+            .iter()
+            .map(|arg| {
+                arg.replace("{repo}", &ctx.repo)
+                    .replace("{branch}", &ctx.branch)
+                    .replace("{commit}", &ctx.commit)
+                    .replace("{file}", &ctx.file)
+            })
+            .collect()
+    }
+}
+
+/// Full document persisted to `<config_dir>/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    /// Active UI language.
+    #[serde(default)]
+    pub language: AppLanguage,
+    /// Preferred external editor.
+    #[serde(default)]
+    pub external_editor: ToolSetting,
+    /// Preferred external terminal.
+    #[serde(default)]
+    pub external_terminal: ToolSetting,
+    /// Preferred external 2-way diff tool.
+    #[serde(default)]
+    pub external_diff_tool: ToolSetting,
+    /// Preferred external 3-way merge tool.
+    #[serde(default)]
+    pub external_merge_tool: ToolSetting,
+    /// Custom user scripts.
+    #[serde(default)]
+    pub custom_scripts: Vec<CustomScript>,
+}
+
+/// Errors produced when persisting `config.toml`.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// File-system error.
+    #[error("config I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// TOML serialization error.
+    #[error("config TOML error: {0}")]
+    Toml(#[from] toml::ser::Error),
+}
+
+/// Manages `<config_dir>/config.toml`.
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    file_path: PathBuf,
+    config: AppConfig,
+}
+
+impl ConfigStore {
+    /// Load `<config_dir>/config.toml`, falling back to defaults when missing
+    /// or corrupted.
+    pub fn load(config_dir: &Path) -> Self {
+        Self::load_from_file(config_dir.join("config.toml"))
+    }
+
+    /// Load from an explicit TOML path.
+    pub fn load_from_file(file_path: PathBuf) -> Self {
+        let config = std::fs::read_to_string(&file_path)
+            .ok()
+            .and_then(|text| toml::from_str::<AppConfig>(&text).ok())
+            .unwrap_or_default();
+        Self { file_path, config }
+    }
+
+    /// Path to `config.toml`.
+    pub fn file_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    /// Borrow current configuration.
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    /// Mutably borrow current configuration.
+    pub fn config_mut(&mut self) -> &mut AppConfig {
+        &mut self.config
+    }
+
+    /// Atomically write `config.toml`.
+    pub fn save(&self) -> Result<(), ConfigError> {
+        if let Some(parent) = self.file_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(&self.config)?;
+        let temp = self
+            .file_path
+            .with_file_name(format!("config.toml.tmp-{}", std::process::id()));
+        std::fs::write(&temp, body)?;
+        std::fs::rename(&temp, &self.file_path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_store_round_trips_toml_and_expands_script_placeholders() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut store = ConfigStore::load(dir.path());
+        assert_eq!(store.config().language, AppLanguage::ZhCn);
+
+        store.config_mut().language = AppLanguage::EnUs;
+        store.config_mut().external_merge_tool = ToolSetting {
+            preset_id: "vscode".to_string(),
+            program: String::new(),
+            args: Vec::new(),
+        };
+        store.config_mut().custom_scripts.push(CustomScript {
+            id: "open-log".to_string(),
+            name: "Inspect Commit".to_string(),
+            command: "echo".to_string(),
+            args: vec![
+                "--repo".to_string(),
+                "{repo}".to_string(),
+                "--commit".to_string(),
+                "{commit}".to_string(),
+                "--branch".to_string(),
+                "{branch}".to_string(),
+                "--file".to_string(),
+                "{file}".to_string(),
+            ],
+            show_in_menu: true,
+            show_in_palette: true,
+        });
+        store.save().expect("save config.toml");
+
+        let reloaded = ConfigStore::load(dir.path());
+        assert_eq!(reloaded.config().language, AppLanguage::EnUs);
+        assert_eq!(reloaded.config().external_merge_tool.preset_id, "vscode");
+        assert_eq!(reloaded.config().custom_scripts.len(), 1);
+
+        let expanded = reloaded.config().custom_scripts[0].expand_args(&ScriptContext {
+            repo: r"D:\my repo\app".to_string(),
+            branch: "feature/x".to_string(),
+            commit: "abc1234".to_string(),
+            file: "src/a b.rs".to_string(),
+        });
+        assert_eq!(
+            expanded,
+            vec![
+                "--repo",
+                r"D:\my repo\app",
+                "--commit",
+                "abc1234",
+                "--branch",
+                "feature/x",
+                "--file",
+                "src/a b.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn corrupted_config_falls_back_to_defaults() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("config.toml"), "[[[invalid toml").unwrap();
+        let store = ConfigStore::load(dir.path());
+        assert_eq!(store.config().language, AppLanguage::ZhCn);
+        assert!(store.config().custom_scripts.is_empty());
+    }
+}

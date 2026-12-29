@@ -1,18 +1,23 @@
 //! Global application state shared by all windows.
 //!
-//! Stores the platform services, the shared [`CliRunner`], the persisted
-//! recent-repository state, and the per-process [`RepoEntity`] registry.
+//! Stores platform services, the shared [`CliRunner`], bounded
+//! [`GixHandleCache`], persisted recent-repository / workspace / config stores,
+//! per-repo [`RepoBadgeSummary`] cache, and the per-process [`RepoEntity`]
+//! registry.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
 use corallum_core::cli::CliRunner;
-use corallum_core::gix_repo::GixRepo;
-use corallum_platform::PlatformServices;
-use corallum_workspace::{RecentReposStore, RefreshScope};
+use corallum_core::gix_repo::{DEFAULT_GIX_CACHE_CAPACITY, GixHandleCache};
+use corallum_platform::{ExternalToolPreset, PlatformServices};
+use corallum_workspace::{
+    AppLanguage, ConfigStore, RecentReposStore, RefreshScope, RepoBadgeSummary, WorkspaceStore,
+};
 use gpui_kit::{App, AppContext as _, Entity, Global, WeakEntity};
+use uuid::Uuid;
 
 use crate::repo_entity::RepoEntity;
 
@@ -22,10 +27,24 @@ pub struct AppState {
     pub platform: Arc<dyn PlatformServices>,
     /// Shared Git CLI runner (command log + write serialization).
     pub runner: Arc<CliRunner>,
-    /// Persisted recent repositories & session state.
+    /// Bounded LRU cache of hot `gix` handles (default capacity 12).
+    pub gix_cache: Arc<GixHandleCache>,
+    /// Persisted recent repositories & session state (`state.json`).
     pub recent: RecentReposStore,
+    /// Persistent named workspaces (`workspaces/<uuid>.json`).
+    pub workspaces: WorkspaceStore,
+    /// Persistent user configuration (`config.toml`).
+    pub config: ConfigStore,
+    /// Auto-detected external Diff/Merge/Editor tools on this machine.
+    pub detected_tools: Vec<ExternalToolPreset>,
+    /// Cached live status badges keyed by normalized repository path key.
+    pub badge_cache: HashMap<String, RepoBadgeSummary>,
     /// Weak registry of open [`RepoEntity`]s keyed by normalized path key.
     pub registry: HashMap<String, WeakEntity<RepoEntity>>,
+    /// Active workspace id (mirrors `recent.state().active_workspace_id`).
+    pub active_workspace_id: Option<Uuid>,
+    /// Whether the left Workspace Repositories panel is visible.
+    pub repositories_panel_visible: bool,
 }
 
 impl Global for AppState {}
@@ -34,19 +53,44 @@ impl AppState {
     /// Initialize the global state. Must be called once after `ui_kit::init`
     /// and before opening any window.
     pub fn init(cx: &mut App, platform: Arc<dyn PlatformServices>) {
+        let config_dir = platform.config_dir();
         let runner = Arc::new(CliRunner::new(Arc::clone(&platform)));
-        let recent = RecentReposStore::load(&platform.config_dir());
+        let gix_cache = Arc::new(GixHandleCache::new(DEFAULT_GIX_CACHE_CAPACITY));
+        let recent = RecentReposStore::load(&config_dir);
+        let workspaces = WorkspaceStore::load(&config_dir);
+        let config = ConfigStore::load(&config_dir);
+        let detected_tools = platform.detect_external_tools();
+
+        let active_workspace_id = recent
+            .state()
+            .active_workspace_id
+            .filter(|id| workspaces.get(*id).is_some())
+            .or_else(|| workspaces.list().first().map(|ws| ws.id));
+        let repositories_panel_visible = recent.state().repositories_panel_visible;
+
         cx.set_global(Self {
             platform,
             runner,
+            gix_cache,
             recent,
+            workspaces,
+            config,
+            detected_tools,
+            badge_cache: HashMap::new(),
             registry: HashMap::new(),
+            active_workspace_id,
+            repositories_panel_visible,
         });
     }
 
     /// Borrow the global application state.
     pub fn get(cx: &App) -> &Self {
         cx.global::<Self>()
+    }
+
+    /// Active UI language.
+    pub fn language(cx: &App) -> AppLanguage {
+        cx.global::<Self>().config.config().language
     }
 
     /// Clone the shared platform services handle.
@@ -59,19 +103,92 @@ impl AppState {
         Arc::clone(&cx.global::<Self>().runner)
     }
 
+    /// Clone the shared bounded `gix` handle cache.
+    pub fn gix_cache(cx: &App) -> Arc<GixHandleCache> {
+        Arc::clone(&cx.global::<Self>().gix_cache)
+    }
+
+    /// Resolve the configured external diff tool `(program, arg_template)`.
+    pub fn resolve_diff_tool(cx: &App) -> Option<(PathBuf, Vec<String>)> {
+        let state = cx.global::<Self>();
+        let setting = &state.config.config().external_diff_tool;
+        if !setting.program.trim().is_empty() {
+            let args = if setting.args.is_empty() {
+                vec!["$LOCAL".into(), "$REMOTE".into()]
+            } else {
+                setting.args.clone()
+            };
+            return Some((PathBuf::from(setting.program.trim()), args));
+        }
+        let preset = if !setting.preset_id.is_empty() {
+            state
+                .detected_tools
+                .iter()
+                .find(|t| t.supports_diff && t.id == setting.preset_id)
+        } else {
+            state.detected_tools.iter().find(|t| t.supports_diff)
+        }?;
+        let args = if setting.args.is_empty() {
+            preset.diff_args.clone()
+        } else {
+            setting.args.clone()
+        };
+        Some((preset.program.clone(), args))
+    }
+
+    /// Resolve the configured external 3-way merge tool `(program, arg_template)`.
+    pub fn resolve_merge_tool(cx: &App) -> Option<(PathBuf, Vec<String>)> {
+        let state = cx.global::<Self>();
+        let setting = &state.config.config().external_merge_tool;
+        if !setting.program.trim().is_empty() {
+            let args = if setting.args.is_empty() {
+                vec![
+                    "$LOCAL".into(),
+                    "$REMOTE".into(),
+                    "$BASE".into(),
+                    "$MERGED".into(),
+                ]
+            } else {
+                setting.args.clone()
+            };
+            return Some((PathBuf::from(setting.program.trim()), args));
+        }
+        let preset = if !setting.preset_id.is_empty() {
+            state
+                .detected_tools
+                .iter()
+                .find(|t| t.supports_merge && t.id == setting.preset_id)
+        } else {
+            state.detected_tools.iter().find(|t| t.supports_merge)
+        }?;
+        let args = if setting.args.is_empty() {
+            preset.merge_args.clone()
+        } else {
+            setting.args.clone()
+        };
+        Some((preset.program.clone(), args))
+    }
+
     /// Resolve (or create) the shared [`RepoEntity`] for `path`, scheduling an
     /// initial full refresh and recording the repository in Recent.
     ///
     /// Returns an error message when `path` is not inside a Git repository.
     pub fn get_or_open_repo(path: &Path, cx: &mut App) -> Result<Entity<RepoEntity>, String> {
         let platform = Self::platform(cx);
+        let gix_cache = Self::gix_cache(cx);
         let normalized = platform.normalize_repo_path(path);
-        let gix = GixRepo::discover(&normalized).map_err(|err| err.to_string())?;
+        let temp_key = platform.repo_path_key(&normalized);
+        let gix = gix_cache
+            .get_or_open(&temp_key, &normalized)
+            .map_err(|err| err.to_string())?;
         let root = gix
             .work_dir()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| normalized.clone());
         let key = platform.repo_path_key(&root);
+        let git_dir = gix.git_dir().to_path_buf();
+        let common_dir = gix.common_dir().to_path_buf();
+
         if let Some(existing) = cx
             .global::<AppState>()
             .registry
@@ -84,8 +201,13 @@ impl AppState {
             return Ok(existing);
         }
 
-        let gix = Arc::new(gix);
-        let entity = cx.new(|cx| RepoEntity::new(root.clone(), gix, cx));
+        // Ensure the canonical root key is also primed in the LRU cache.
+        if key != temp_key {
+            let _ = gix_cache.get_or_open(&key, &root);
+        }
+
+        let entity =
+            cx.new(|cx| RepoEntity::new(root.clone(), key.clone(), git_dir, common_dir, cx));
         {
             let state = cx.global_mut::<AppState>();
             state.registry.insert(key, entity.downgrade());
@@ -98,6 +220,13 @@ impl AppState {
 
     /// Persist `state.json` on a best-effort basis.
     pub fn persist(cx: &mut App) {
-        let _ = cx.global::<AppState>().recent.save();
+        let state = cx.global_mut::<AppState>();
+        state
+            .recent
+            .set_active_workspace_id(state.active_workspace_id);
+        state
+            .recent
+            .set_repositories_panel_visible(state.repositories_panel_visible);
+        let _ = state.recent.save();
     }
 }

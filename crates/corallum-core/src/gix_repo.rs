@@ -4,11 +4,14 @@
 //! an `Arc` across background threads. Each operation creates a cheap
 //! thread-local repository handle via `to_thread_local()`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+
+/// Default capacity of [`GixHandleCache`].
+pub const DEFAULT_GIX_CACHE_CAPACITY: usize = 12;
 
 /// Length (in hex characters) of abbreviated commit ids returned by this
 /// module.
@@ -560,6 +563,134 @@ impl GixRepo {
         let commit = repo.find_commit(oid)?;
         describe_commit(&commit)
     }
+
+    /// Borrow the underlying thread-safe `gix` handle for crate-internal
+    /// readers (such as commit file tree and blob inspection).
+    pub(crate) fn inner(&self) -> &gix::ThreadSafeRepository {
+        &self.repo
+    }
+}
+
+/// Bounded LRU cache of hot [`GixRepo`] handles keyed by normalized repository
+/// path key (e.g. `PlatformServices::repo_path_key`).
+pub struct GixHandleCache {
+    capacity: usize,
+    state: Mutex<LruCacheState>,
+}
+
+struct LruCacheState {
+    order: VecDeque<String>,
+    entries: HashMap<String, Arc<GixRepo>>,
+}
+
+impl Default for GixHandleCache {
+    fn default() -> Self {
+        Self::new(DEFAULT_GIX_CACHE_CAPACITY)
+    }
+}
+
+impl GixHandleCache {
+    /// Create a cache holding at most `capacity` hot handles (minimum 1).
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            state: Mutex::new(LruCacheState {
+                order: VecDeque::new(),
+                entries: HashMap::new(),
+            }),
+        }
+    }
+
+    /// Configured maximum number of cached handles.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Number of handles currently cached.
+    pub fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .len()
+    }
+
+    /// Returns `true` when no handles are cached.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Check whether `key` is currently cached without changing LRU order.
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entries
+            .contains_key(key)
+    }
+
+    /// Return the cached handle for `key` (promoting it to most-recently-used),
+    /// or discover and insert a fresh handle for `path`.
+    pub fn get_or_open(&self, key: &str, path: &Path) -> Result<Arc<GixRepo>, RepoError> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = state.entries.get(key).cloned() {
+                promote(&mut state.order, key);
+                return Ok(existing);
+            }
+        }
+
+        let opened = Arc::new(GixRepo::discover(path)?);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = state.entries.get(key).cloned() {
+            promote(&mut state.order, key);
+            return Ok(existing);
+        }
+        state.entries.insert(key.to_string(), Arc::clone(&opened));
+        state.order.push_back(key.to_string());
+        while state.entries.len() > self.capacity {
+            if let Some(oldest) = state.order.pop_front() {
+                state.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        Ok(opened)
+    }
+
+    /// Evict a specific handle from the cache, returning whether it was cached.
+    pub fn evict(&self, key: &str) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.order.retain(|existing| existing != key);
+        state.entries.remove(key).is_some()
+    }
+
+    /// Remove all cached handles.
+    pub fn clear(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.order.clear();
+        state.entries.clear();
+    }
+}
+
+fn promote(order: &mut VecDeque<String>, key: &str) {
+    if order.back().is_some_and(|back| back == key) {
+        return;
+    }
+    order.retain(|existing| existing != key);
+    order.push_back(key.to_string());
 }
 
 fn collect_refs<'repo>(

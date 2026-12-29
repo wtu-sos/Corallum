@@ -140,7 +140,7 @@ fn render_record_row(
             None => "no exit code".to_string(),
         }
     };
-    let command_line = format!("git {}", record.args.join(" "));
+    let command_line = format!("{} {}", record.program, record.args.join(" "));
     let copy_target = command_line.clone();
 
     let mut row = v_flex()

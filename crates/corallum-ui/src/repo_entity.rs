@@ -3,18 +3,24 @@
 //! A single [`RepoEntity`] exists per repository per process (registered in
 //! [`crate::app_state::AppState`]), shared across tabs and windows. Refreshes
 //! are scoped with [`RefreshScope`] and serialized so bursts coalesce and stale
-//! results can never overwrite newer data.
+//! results can never overwrite newer data. `GixRepo` handles are fetched on
+//! demand from the process-wide LRU [`GixHandleCache`] so idle tabs can have
+//! their object caches reclaimed cleanly.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use chrono::Utc;
 use corallum_core::cli::CliRunner;
 use corallum_core::gix_repo::{
-    CommitSummary, GixRepo, HeadInfo, RefBadgeMap, RefListing, RevwalkCursor, WalkScope,
+    CommitSummary, GixHandleCache, HeadInfo, RefBadgeMap, RefListing, RevwalkCursor, WalkScope,
 };
+use corallum_core::operation_state::{RepoOperationInfo, detect_operation_state};
 use corallum_core::ops::{RemoteInfo, StashEntry, list_remotes, list_stashes};
+use corallum_core::search::{CommitSearchFilter, search_commits};
 use corallum_core::status::{WorkingTreeStatus, status};
-use corallum_workspace::RefreshScope;
+use corallum_core::submodule::{SubmoduleInfo, list_submodules};
+use corallum_workspace::{RefreshScope, RepoBadgeSummary};
 use gpui_kit::{Context, Subscription};
 
 use crate::app_state::AppState;
@@ -33,6 +39,8 @@ struct RefreshOutcome {
     badges: Option<Result<RefBadgeMap, String>>,
     remotes: Option<Result<Vec<RemoteInfo>, String>>,
     stashes: Option<Result<Vec<StashEntry>, String>>,
+    operation: Option<Option<RepoOperationInfo>>,
+    submodules: Option<Result<Vec<SubmoduleInfo>, String>>,
     graph: Option<Result<GraphSnapshot, String>>,
 }
 
@@ -45,8 +53,12 @@ struct GraphSnapshot {
 pub struct RepoEntity {
     /// Normalized repository root directory.
     pub root: PathBuf,
-    /// Read engine used for background graph/ref queries.
-    pub gix: Arc<GixRepo>,
+    /// Canonical lookup key (matches `AppState::registry` and `GixHandleCache`).
+    pub repo_key: String,
+    /// Resolved `.git` admin directory (handles linked worktrees).
+    pub git_dir: PathBuf,
+    /// Common `.git` directory.
+    pub common_dir: PathBuf,
     /// Current `HEAD` state (loaded after first refresh).
     pub head: Option<HeadInfo>,
     /// Local branches, remote branches and tags.
@@ -55,8 +67,12 @@ pub struct RepoEntity {
     pub badges: RefBadgeMap,
     /// Working tree status (porcelain v2).
     pub status: WorkingTreeStatus,
+    /// Active multi-step operation (merge/rebase/cherry-pick/revert/bisect).
+    pub operation: Option<RepoOperationInfo>,
     /// Stash entries (newest first).
     pub stashes: Vec<StashEntry>,
+    /// Submodules in this repository.
+    pub submodules: Vec<SubmoduleInfo>,
     /// Configured remotes.
     pub remotes: Vec<RemoteInfo>,
     /// Loaded commit summaries across pages.
@@ -85,15 +101,25 @@ pub struct RepoEntity {
 
 impl RepoEntity {
     /// Create an entity for an already-discovered repository root.
-    pub fn new(root: PathBuf, gix: Arc<GixRepo>, _cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        repo_key: String,
+        git_dir: PathBuf,
+        common_dir: PathBuf,
+        _cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             root,
-            gix,
+            repo_key,
+            git_dir,
+            common_dir,
             head: None,
             refs: RefListing::default(),
             badges: RefBadgeMap::new(),
             status: WorkingTreeStatus::default(),
+            operation: None,
             stashes: Vec::new(),
+            submodules: Vec::new(),
             remotes: Vec::new(),
             commits: Vec::new(),
             graph: corallum_core::graph::GraphLayoutEngine::new(),
@@ -137,6 +163,24 @@ impl RepoEntity {
         }
     }
 
+    /// Compute the compact [`RepoBadgeSummary`] for Workspace panels.
+    pub fn badge_summary(&self) -> RepoBadgeSummary {
+        RepoBadgeSummary {
+            branch: self.status.branch.branch.clone().or_else(|| {
+                self.head_oid()
+                    .map(|oid| oid[..oid.len().min(7)].to_string())
+            }),
+            dirty_count: self.status.unstaged.len() + self.status.untracked.len(),
+            staged_count: self.status.staged.len(),
+            ahead: self.status.branch.ahead,
+            behind: self.status.branch.behind,
+            stash_count: self.stashes.len(),
+            in_progress: self.operation.as_ref().map(|info| info.state),
+            has_conflicts: !self.status.conflicted.is_empty(),
+            last_checked_at: Some(Utc::now()),
+        }
+    }
+
     /// Schedule a scoped refresh. Multiple calls while a refresh is running are
     /// merged into a single follow-up pass.
     pub fn refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
@@ -158,20 +202,27 @@ impl RepoEntity {
         self.refreshing = true;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let gix = Arc::clone(&self.gix);
+        let gix_cache = AppState::gix_cache(cx);
         let runner = AppState::runner(cx);
         let root = self.root.clone();
+        let repo_key = self.repo_key.clone();
+        let git_dir = self.git_dir.clone();
 
         cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move { compute_refresh(scope, root, gix, runner) })
-                .await;
+            let outcome =
+                cx.background_executor()
+                    .spawn(async move {
+                        compute_refresh(scope, root, repo_key, git_dir, gix_cache, runner)
+                    })
+                    .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.apply_outcome(outcome);
                     this.loaded_once = true;
                     this.revision = this.revision.wrapping_add(1);
+                    let badge = this.badge_summary();
+                    let key = this.repo_key.clone();
+                    cx.global_mut::<AppState>().badge_cache.insert(key, badge);
                 }
                 this.refreshing = false;
                 if !this.pending_scope.is_empty() {
@@ -221,6 +272,15 @@ impl RepoEntity {
                 Err(err) => errors.push(format!("stashes: {err}")),
             }
         }
+        if let Some(op) = outcome.operation {
+            self.operation = op;
+        }
+        if let Some(result) = outcome.submodules {
+            match result {
+                Ok(value) => self.submodules = value,
+                Err(err) => errors.push(format!("submodules: {err}")),
+            }
+        }
         if let Some(result) = outcome.graph {
             self.graph_loading = false;
             match result {
@@ -255,12 +315,17 @@ impl RepoEntity {
             return;
         };
         self.graph_loading = true;
-        let gix = Arc::clone(&self.gix);
+        let gix_cache = AppState::gix_cache(cx);
+        let repo_key = self.repo_key.clone();
+        let root = self.root.clone();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&repo_key, &root)
+                        .map_err(|err| err.to_string())?;
                     gix.revwalk_page_scoped(WalkScope::AllRefs, Some(&cursor), GRAPH_PAGE_SIZE)
                         .map_err(|err| err.to_string())
                 })
@@ -285,12 +350,31 @@ impl RepoEntity {
         })
         .detach();
     }
+
+    /// Run a filtered commit search off the UI thread without mutating the
+    /// cached unfiltered revwalk.
+    pub fn run_search(
+        &self,
+        filter: CommitSearchFilter,
+        skip: usize,
+        limit: usize,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Task<Result<corallum_core::search::SearchPage, String>> {
+        let runner = AppState::runner(cx);
+        let root = self.root.clone();
+        cx.background_executor().spawn(async move {
+            search_commits(&runner, &root, &filter, skip, limit, None)
+                .map_err(|err| err.to_string())
+        })
+    }
 }
 
 fn compute_refresh(
     scope: RefreshScope,
     root: PathBuf,
-    gix: Arc<GixRepo>,
+    repo_key: String,
+    git_dir: PathBuf,
+    gix_cache: Arc<GixHandleCache>,
     runner: Arc<CliRunner>,
 ) -> RefreshOutcome {
     let mut outcome = RefreshOutcome {
@@ -301,30 +385,61 @@ fn compute_refresh(
         badges: None,
         remotes: None,
         stashes: None,
+        operation: None,
+        submodules: None,
         graph: None,
     };
 
     if scope.contains(RefreshScope::STATUS) {
         outcome.status = Some(status(&runner, &root).map_err(|err| err.to_string()));
     }
-    if scope.contains(RefreshScope::REFS) {
-        outcome.head = Some(gix.head_info().map_err(|err| err.to_string()));
-        outcome.refs = Some(gix.list_refs().map_err(|err| err.to_string()));
-        outcome.badges = Some(gix.ref_badge_map().map_err(|err| err.to_string()));
-        outcome.remotes = Some(list_remotes(&runner, &root).map_err(|err| err.to_string()));
+    if scope.contains(RefreshScope::OPERATION_STATE) || scope.contains(RefreshScope::STATUS) {
+        outcome.operation = Some(detect_operation_state(&git_dir));
+    }
+    if scope.contains(RefreshScope::REFS) || scope.contains(RefreshScope::GRAPH) {
+        match gix_cache.get_or_open(&repo_key, &root) {
+            Ok(gix) => {
+                if scope.contains(RefreshScope::REFS) {
+                    outcome.head = Some(gix.head_info().map_err(|err| err.to_string()));
+                    outcome.refs = Some(gix.list_refs().map_err(|err| err.to_string()));
+                    outcome.badges = Some(gix.ref_badge_map().map_err(|err| err.to_string()));
+                    outcome.remotes =
+                        Some(list_remotes(&runner, &root).map_err(|err| err.to_string()));
+                }
+                if scope.contains(RefreshScope::GRAPH) {
+                    outcome.graph = Some(
+                        gix.revwalk_page_scoped(WalkScope::AllRefs, None, GRAPH_PAGE_SIZE)
+                            .map(|page| GraphSnapshot {
+                                commits: page.commits,
+                                next_cursor: page.next_cursor,
+                            })
+                            .map_err(|err| err.to_string()),
+                    );
+                }
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                if scope.contains(RefreshScope::REFS) {
+                    outcome.head = Some(Err(msg.clone()));
+                }
+                if scope.contains(RefreshScope::GRAPH) {
+                    outcome.graph = Some(Err(msg));
+                }
+            }
+        }
     }
     if scope.contains(RefreshScope::STASH) {
         outcome.stashes = Some(list_stashes(&runner, &root).map_err(|err| err.to_string()));
     }
-    if scope.contains(RefreshScope::GRAPH) {
-        outcome.graph = Some(
-            gix.revwalk_page_scoped(WalkScope::AllRefs, None, GRAPH_PAGE_SIZE)
-                .map(|page| GraphSnapshot {
-                    commits: page.commits,
-                    next_cursor: page.next_cursor,
-                })
-                .map_err(|err| err.to_string()),
-        );
+    if scope.contains(RefreshScope::SUBMODULES) {
+        // Only invoke `git submodule status` if `.gitmodules` exists, avoiding
+        // unnecessary subprocess overhead on repos without submodules.
+        if root.join(".gitmodules").is_file() {
+            outcome.submodules =
+                Some(list_submodules(&runner, &root).map_err(|err| err.to_string()));
+        } else {
+            outcome.submodules = Some(Ok(Vec::new()));
+        }
     }
     outcome
 }

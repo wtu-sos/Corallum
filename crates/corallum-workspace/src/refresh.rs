@@ -19,8 +19,12 @@ impl RefreshScope {
     pub const GRAPH: Self = Self(1 << 2);
     /// Stash list.
     pub const STASH: Self = Self(1 << 3);
+    /// In-progress repository operation state (merge/rebase/cherry-pick/etc.).
+    pub const OPERATION_STATE: Self = Self(1 << 4);
+    /// Submodule listing / status.
+    pub const SUBMODULES: Self = Self(1 << 5);
     /// All domains.
-    pub const ALL: Self = Self(0b1111);
+    pub const ALL: Self = Self(0b11_1111);
 
     /// Raw bit representation.
     pub const fn bits(self) -> u8 {
@@ -29,7 +33,7 @@ impl RefreshScope {
 
     /// Construct from raw bits, dropping unknown bits.
     pub const fn from_bits_truncate(bits: u8) -> Self {
-        Self(bits & 0b1111)
+        Self(bits & 0b11_1111)
     }
 
     /// Returns `true` when no domain is selected.
@@ -84,7 +88,12 @@ mod tests {
         assert!(!scope.contains(RefreshScope::GRAPH));
         assert!(!scope.contains(RefreshScope::ALL));
 
-        scope.insert(RefreshScope::GRAPH | RefreshScope::STASH);
+        scope.insert(
+            RefreshScope::GRAPH
+                | RefreshScope::STASH
+                | RefreshScope::OPERATION_STATE
+                | RefreshScope::SUBMODULES,
+        );
         assert_eq!(scope, RefreshScope::ALL);
 
         let subset = scope.intersect(RefreshScope::STATUS | RefreshScope::GRAPH);

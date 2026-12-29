@@ -5,11 +5,13 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use corallum_core::gix_repo::{RefBadge, RefBadgeKind};
+use corallum_core::gix_repo::{RefBadge, RefBadgeKind, WalkScope};
 use corallum_core::graph::{EdgeKind, GraphRow};
 
 use super::{CenterMode, RepoView, format_timestamp};
@@ -37,7 +39,88 @@ fn lane_palette() -> [Hsla; 8] {
 impl RepoView {
     pub(super) fn render_graph(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono = theme.mono_font_family.clone();
+
+        let filter_bar = self.render_graph_filter_bar(border, muted, muted_fg, cx);
+
+        // Filtered mode renders a flat list (avoiding sparse orphan-lane explosion).
+        if let Some(results) = self.filter_results.clone() {
+            let mut list = v_flex().w_full().gap_1().p_2();
+            if self.filter_loading {
+                list = list.child(widgets::empty_hint("正在搜索提交…", muted_fg));
+            } else if results.is_empty() {
+                list = list.child(widgets::empty_hint("没有匹配的提交。", muted_fg));
+            } else {
+                for (idx, commit) in results.into_iter().enumerate() {
+                    let oid = commit.id.clone();
+                    let is_sel = self.selected_commit.as_deref() == Some(oid.as_str());
+                    list = list.child(
+                        h_flex()
+                            .id(ElementId::from(format!("filt-c:{}:{idx}", self.id)))
+                            .w_full()
+                            .h(px(ROW_HEIGHT))
+                            .px_3()
+                            .gap_2()
+                            .rounded_md()
+                            .bg(if is_sel {
+                                primary.opacity(0.16)
+                            } else {
+                                muted.opacity(0.18)
+                            })
+                            .items_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.select_commit(oid.clone(), cx);
+                            }))
+                            .child(
+                                div()
+                                    .font_family(mono.clone())
+                                    .text_xs()
+                                    .text_color(primary)
+                                    .child(commit.short_id),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(commit.summary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(commit.author_name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(format_timestamp(commit.author_timestamp)),
+                            ),
+                    );
+                }
+            }
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .child(filter_bar)
+                .child(
+                    div()
+                        .id(ElementId::from(format!("filt-scroll:{}", self.id)))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(list),
+                )
+                .into_any_element();
+        }
+
         let (commits_len, synthetic, graph_cols, loaded, loading) = {
             let repo = self.repo.read(cx);
             let graph_cols = repo
@@ -65,9 +148,15 @@ impl RepoView {
             };
             return v_flex()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .child(div().text_sm().text_color(muted_fg).child(message))
+                .min_h_0()
+                .child(filter_bar)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(div().text_sm().text_color(muted_fg).child(message)),
+                )
                 .into_any_element();
         }
 
@@ -83,7 +172,88 @@ impl RepoView {
         v_flex()
             .size_full()
             .min_h_0()
-            .child(list)
+            .child(filter_bar)
+            .child(div().flex_1().min_h_0().child(list))
+            .into_any_element()
+    }
+
+    fn render_graph_filter_bar(
+        &mut self,
+        border: Hsla,
+        muted: Hsla,
+        muted_fg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope_label = match self.filter_scope {
+            WalkScope::HeadOnly => "仅 HEAD",
+            WalkScope::AllRefs => "全部分支",
+        };
+        h_flex()
+            .w_full()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .bg(muted.opacity(0.14))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(Input::new(&self.filter_grep_input)),
+            )
+            .child(
+                div()
+                    .w(px(130.))
+                    .child(Input::new(&self.filter_author_input)),
+            )
+            .child(div().w(px(130.)).child(Input::new(&self.filter_path_input)))
+            .child(
+                Button::new(format!("filt-scope:{}", self.id))
+                    .outline()
+                    .compact()
+                    .label(scope_label)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.filter_scope = match this.filter_scope {
+                            WalkScope::HeadOnly => WalkScope::AllRefs,
+                            WalkScope::AllRefs => WalkScope::HeadOnly,
+                        };
+                        this.apply_graph_filter(cx);
+                    })),
+            )
+            .child(
+                Button::new(format!("filt-run:{}", self.id))
+                    .primary()
+                    .compact()
+                    .label("搜索")
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.apply_graph_filter(cx);
+                    })),
+            )
+            .when(self.filter_results.is_some(), |row| {
+                row.child(
+                    Button::new(format!("filt-clear:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("清除")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.filter_grep_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.filter_author_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.filter_path_input
+                                .update(cx, |s, cx| s.set_value("", window, cx));
+                            this.filter_results = None;
+                            this.filter_loading = false;
+                            this.filter_seq = this.filter_seq.wrapping_add(1);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(self.filter_loading, |row| {
+                row.child(div().text_xs().text_color(muted_fg).child("…"))
+            })
             .into_any_element()
     }
 

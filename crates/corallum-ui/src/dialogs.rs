@@ -119,7 +119,7 @@ fn dialog_footer(
         .child(
             Button::new("corallum-dialog-cancel")
                 .outline()
-                .label("鍙栨秷")
+                .label("取消")
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
                 }),

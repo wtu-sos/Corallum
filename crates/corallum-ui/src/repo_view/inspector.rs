@@ -1,15 +1,23 @@
 //! Right-hand inspector pane: selected commit details, changed file list and
 //! the virtualized Unified/Split diff viewer (`gpui-component` `Diff`).
 
-use gpui_kit::component::button::Button;
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use corallum_core::advanced_ops::{self, ResetMode};
 use corallum_core::diff::FileDiffStatus;
+use corallum_core::external_tools;
+use corallum_core::patch_io;
 
-use super::{DiffSelection, RepoView, format_timestamp};
+use super::{DiffSelection, InspectorMode, RepoView, format_timestamp};
+use crate::app_state::AppState;
+use crate::dialogs;
+use crate::i18n;
 use crate::widgets;
 
 fn status_label(status: FileDiffStatus) -> &'static str {
@@ -27,24 +35,99 @@ fn status_label(status: FileDiffStatus) -> &'static str {
 
 impl RepoView {
     pub(super) fn render_inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
         let fg = theme.foreground;
 
         let title = match &self.selected_commit {
-            Some(oid) => format!("提交详情 · {}", &oid[..oid.len().min(7)]),
-            None => "提交详情".to_string(),
+            Some(oid) => format!("· {}", &oid[..oid.len().min(7)]),
+            None => String::new(),
         };
+        let tab_btn =
+            |id: &'static str, mode: InspectorMode, label: &'static str, cx: &mut Context<Self>| {
+                let active = self.inspector_mode == mode;
+                let btn = if active {
+                    Button::new(format!("{id}:{}", self.id)).primary()
+                } else {
+                    Button::new(format!("{id}:{}", self.id)).ghost()
+                };
+                btn.compact()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.inspector_mode = mode;
+                        if mode == InspectorMode::Tree
+                            && let Some(oid) = this.selected_commit.clone()
+                        {
+                            this.load_tree_dir(oid, String::new(), cx);
+                        }
+                        cx.notify();
+                    }))
+            };
+        let details_btn = tab_btn(
+            "insp-details",
+            InspectorMode::Details,
+            i18n::t(lang, "inspector.details"),
+            cx,
+        );
+        let history_btn = tab_btn(
+            "insp-history",
+            InspectorMode::FileHistory,
+            i18n::t(lang, "inspector.history"),
+            cx,
+        );
+        let blame_btn = tab_btn(
+            "insp-blame",
+            InspectorMode::Blame,
+            i18n::t(lang, "inspector.blame"),
+            cx,
+        );
+        let tree_btn = tab_btn(
+            "insp-tree",
+            InspectorMode::Tree,
+            i18n::t(lang, "inspector.tree"),
+            cx,
+        );
+
         let header = h_flex()
             .w_full()
-            .px_3()
-            .py_2()
-            .gap_2()
+            .px_2()
+            .py_1()
+            .gap_1()
             .items_center()
             .border_b_1()
             .border_color(border)
-            .child(widgets::section_title(title, fg));
+            .child(details_btn)
+            .child(history_btn)
+            .child(blame_btn)
+            .child(tree_btn)
+            .child(div().flex_1())
+            .when(!title.is_empty(), |row| {
+                row.child(widgets::section_title(title, fg))
+            });
+
+        let body: AnyElement = match self.inspector_mode {
+            InspectorMode::Details => v_flex()
+                .size_full()
+                .min_h_0()
+                .child(
+                    div()
+                        .id(ElementId::from(format!("inspector-meta:{}", self.id)))
+                        .w_full()
+                        .max_h(px(280.))
+                        .overflow_y_scroll()
+                        .border_b_1()
+                        .border_color(border)
+                        .child(self.render_commit_summary(cx)),
+                )
+                .child(self.render_diff_toolbar(cx))
+                .child(div().flex_1().min_h_0().child(self.render_diff_content(cx)))
+                .into_any_element(),
+            InspectorMode::FileHistory => self.render_file_history_tab(cx),
+            InspectorMode::Blame => self.render_blame_tab(cx),
+            InspectorMode::Tree => self.render_tree_tab(cx),
+        };
 
         v_flex()
             .size_full()
@@ -54,18 +137,7 @@ impl RepoView {
             .border_color(border)
             .bg(muted.opacity(0.08))
             .child(header)
-            .child(
-                div()
-                    .id(ElementId::from(format!("inspector-meta:{}", self.id)))
-                    .w_full()
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(self.render_commit_summary(cx)),
-            )
-            .child(self.render_diff_toolbar(cx))
-            .child(div().flex_1().min_h_0().child(self.render_diff_content(cx)))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
@@ -150,11 +222,161 @@ impl RepoView {
                         .join(", ")
                 },
                 muted_fg,
-            ))
-            .child(widgets::section_title(
-                format!("变更文件 ({})", self.commit_changes.len()),
-                muted_fg,
             ));
+        let oid_cp = detail.id.clone();
+        let oid_rev = detail.id.clone();
+        let is_merge = detail.parent_ids.len() > 1;
+        let oid_soft = detail.id.clone();
+        let oid_mixed = detail.id.clone();
+        let oid_hard = detail.id.clone();
+        let short_hard = detail.short_id.clone();
+        let oid_patch = detail.id.clone();
+        let git_dir_cp = self.repo.read(cx).git_dir.clone();
+        let git_dir_rev = git_dir_cp.clone();
+
+        col = col.child(
+            h_flex()
+                .w_full()
+                .gap_1()
+                .flex_wrap()
+                .child(
+                    Button::new(format!("commit-cp:{}", self.id))
+                        .outline()
+                        .compact()
+                        .label("Cherry-pick")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let oid = oid_cp.clone();
+                            let gd = git_dir_cp.clone();
+                            this.run_simple_op("Cherry-pick", cx, move |runner, root| {
+                                advanced_ops::cherry_pick(&runner, &root, &gd, &oid)
+                                    .map(|_| ())
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-rev:{}", self.id))
+                        .outline()
+                        .compact()
+                        .label("Revert")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let oid = oid_rev.clone();
+                            let gd = git_dir_rev.clone();
+                            let mainline = is_merge.then_some(1);
+                            this.run_simple_op("Revert", cx, move |runner, root| {
+                                advanced_ops::revert(&runner, &root, &gd, &oid, mainline)
+                                    .map(|_| ())
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-reset-soft:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("Reset Soft")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let oid = oid_soft.clone();
+                            this.run_simple_op("Reset Soft", cx, move |runner, root| {
+                                advanced_ops::reset(&runner, &root, &oid, ResetMode::Soft)
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-reset-mixed:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("Reset Mixed")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let oid = oid_mixed.clone();
+                            this.run_simple_op("Reset Mixed", cx, move |runner, root| {
+                                advanced_ops::reset(&runner, &root, &oid, ResetMode::Mixed)
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-reset-hard:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("Reset Hard")
+                        .on_click(cx.listener(move |_this, _, window, cx| {
+                            let entity = cx.entity();
+                            let oid = oid_hard.clone();
+                            let short = short_hard.clone();
+                            dialogs::confirm_dialog(
+                                window,
+                                cx,
+                                format!("Hard Reset 到 {short}"),
+                                "警告：Hard Reset 将丢弃所有未提交的追踪文件修改！确定继续吗？",
+                                "确定 Reset --hard",
+                                true,
+                                move |_, _, cx| {
+                                    let oid = oid.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op(
+                                            "Reset Hard",
+                                            cx,
+                                            move |runner, root| {
+                                                advanced_ops::reset(
+                                                    &runner,
+                                                    &root,
+                                                    &oid,
+                                                    ResetMode::Hard,
+                                                )
+                                                .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-patch:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("生成补丁")
+                        .on_click(cx.listener(move |_this, _, window, cx| {
+                            let entity = cx.entity();
+                            let oid = oid_patch.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "导出补丁 (format-patch)",
+                                "输入补丁输出目录路径：",
+                                r"例如：D:\temp\patches",
+                                None,
+                                "导出",
+                                false,
+                                move |dir, _window, cx| {
+                                    if dir.is_empty() {
+                                        return;
+                                    }
+                                    let out = PathBuf::from(dir);
+                                    let oid = oid.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op(
+                                            "导出补丁",
+                                            cx,
+                                            move |runner, root| {
+                                                patch_io::format_patch(&runner, &root, &oid, &out)
+                                                    .map(|_| ())
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        })),
+                ),
+        );
+
+        col = col.child(widgets::section_title(
+            format!("变更文件 ({})", self.commit_changes.len()),
+            muted_fg,
+        ));
 
         if self.commit_changes.is_empty() {
             col = col.child(
@@ -282,6 +504,90 @@ impl RepoView {
         if meta.is_truncated {
             bar = bar.child(widgets::chip("已截断", warning.opacity(0.25), warning));
         }
+        let is_worktree = self
+            .diff_selection
+            .as_ref()
+            .is_some_and(DiffSelection::is_worktree);
+        if is_worktree && !meta.is_binary && !meta.is_truncated {
+            let toggle_label = if self.hunk_staging_mode {
+                "预览视图"
+            } else {
+                "Hunk 暂存"
+            };
+            bar = bar.child(
+                Button::new(format!("diff-hunk-toggle:{}", self.id))
+                    .outline()
+                    .compact()
+                    .label(toggle_label)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.hunk_staging_mode = !this.hunk_staging_mode;
+                        cx.notify();
+                    })),
+            );
+        }
+        let hist_path = meta.path.clone();
+        let blame_path = meta.path.clone();
+        bar = bar
+            .child(
+                Button::new(format!("diff-open-history:{}", self.id))
+                    .ghost()
+                    .compact()
+                    .label("历史")
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.open_file_history(hist_path.clone(), cx);
+                    })),
+            )
+            .child(
+                Button::new(format!("diff-open-blame:{}", self.id))
+                    .ghost()
+                    .compact()
+                    .label("Blame")
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.open_blame(blame_path.clone(), None, false, cx);
+                    })),
+            );
+        if is_worktree {
+            let ext_path = meta.path.clone();
+            bar = bar.child(
+                Button::new(format!("diff-external:{}", self.id))
+                    .ghost()
+                    .compact()
+                    .label("外部 Diff")
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let Some((program, args)) = AppState::resolve_diff_tool(cx) else {
+                            this.notice = Some((
+                                "未探测到外部 Diff 工具，请在“设置”中配置。".to_string(),
+                                true,
+                            ));
+                            cx.notify();
+                            return;
+                        };
+                        let runner = AppState::runner(cx);
+                        let platform = AppState::platform(cx);
+                        let root = this.repo.read(cx).root.clone();
+                        let rel = ext_path.clone();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    external_tools::launch_external_diff(
+                                        &runner, &*platform, &root, &rel, &program, &args,
+                                    )
+                                    .map_err(|err| err.to_string())
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                if let Err(err) = res {
+                                    this.notice =
+                                        Some((format!("外部 Diff 启动失败：{err}"), true));
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    })),
+            );
+        }
         bar = bar.child(
             Button::new(format!("diff-mode-toggle:{}", self.id))
                 .outline()
@@ -364,6 +670,16 @@ impl RepoView {
                 "无文本差异（可能是纯重命名、模式变更或空文件）".to_string(),
                 muted_fg,
             );
+        }
+        if self.hunk_staging_mode
+            && self
+                .diff_selection
+                .as_ref()
+                .is_some_and(DiffSelection::is_worktree)
+            && !meta.is_truncated
+            && self.diff_mode != DiffMode::Split
+        {
+            return self.render_hunk_staging_view(cx);
         }
         let Some(state) = self.diff_state.clone() else {
             return centered("无可显示的 Diff".to_string(), muted_fg);

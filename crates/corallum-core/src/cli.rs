@@ -122,11 +122,18 @@ pub struct GitProgress {
     pub raw: String,
 }
 
+fn default_program() -> String {
+    "git".to_string()
+}
+
 /// Structured audit record emitted for every executed command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandRecord {
     /// Monotonically increasing identifier.
     pub id: u64,
+    /// Executable name or path (defaults to `"git"`).
+    #[serde(default = "default_program")]
+    pub program: String,
     /// Repository working directory the command ran in.
     pub repo_path: PathBuf,
     /// Full effective argument list (including injected global options).
@@ -335,6 +342,119 @@ impl CliRunner {
         guard.clear();
     }
 
+    /// Record an external (non-`git`) command invocation such as a custom
+    /// script or external diff/merge tool launch in the command log.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_external(
+        &self,
+        program: impl Into<String>,
+        repo_path: PathBuf,
+        args: Vec<String>,
+        mode: CommandMode,
+        duration_ms: u64,
+        exit_code: Option<i32>,
+        stdout: &str,
+        stderr: &str,
+    ) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let record = CommandRecord {
+            id,
+            program: program.into(),
+            repo_path,
+            args,
+            mode,
+            started_at: Utc::now(),
+            duration_ms,
+            exit_code,
+            stdout_summary: summarize(stdout),
+            stderr_summary: summarize(stderr),
+            cancelled: false,
+        };
+        self.push_record(record);
+        id
+    }
+
+    /// Execute an external (non-`git`) command without shell interpolation,
+    /// recording its result in the command log.
+    pub fn run_external(
+        &self,
+        program: &str,
+        repo_path: &std::path::Path,
+        working_dir: &std::path::Path,
+        args: &[String],
+    ) -> Result<CliOutput, CliError> {
+        let started = Instant::now();
+        let started_at = Utc::now();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(working_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        self.platform.configure_background_command(&mut command);
+
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(err) => {
+                let message = format!("failed to spawn {program}: {err}");
+                self.push_record(CommandRecord {
+                    id,
+                    program: program.to_string(),
+                    repo_path: repo_path.to_path_buf(),
+                    args: args.to_vec(),
+                    mode: CommandMode::Write,
+                    started_at,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    exit_code: None,
+                    stdout_summary: String::new(),
+                    stderr_summary: summarize(&message),
+                    cancelled: false,
+                });
+                return Err(CliError::Spawn(err));
+            }
+        };
+
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let exit_code = output.status.code();
+        self.push_record(CommandRecord {
+            id,
+            program: program.to_string(),
+            repo_path: repo_path.to_path_buf(),
+            args: args.to_vec(),
+            mode: CommandMode::Write,
+            started_at,
+            duration_ms: started.elapsed().as_millis() as u64,
+            exit_code,
+            stdout_summary: summarize(&stdout),
+            stderr_summary: summarize(&stderr),
+            cancelled: false,
+        });
+
+        match exit_code {
+            Some(0) => Ok(CliOutput {
+                record_id: id,
+                exit_code: 0,
+                stdout,
+                stderr,
+            }),
+            Some(code) => Err(CliError::CommandFailed {
+                args: std::iter::once(program.to_string())
+                    .chain(args.iter().cloned())
+                    .collect(),
+                exit_code: code,
+                stdout,
+                stderr,
+            }),
+            None => Err(CliError::Io(std::io::Error::other(format!(
+                "external process {program} terminated unexpectedly: {stderr}"
+            )))),
+        }
+    }
+
     /// Register a subscriber notified after every executed command.
     pub fn subscribe(&self, sink: impl Fn(&CommandRecord) + Send + Sync + 'static) {
         let mut guard = self
@@ -456,6 +576,7 @@ impl CliRunner {
                 let message = format!("failed to spawn: {err}");
                 let record = CommandRecord {
                     id,
+                    program: "git".to_string(),
                     repo_path: request.repo_path.clone(),
                     args: args.clone(),
                     mode: request.mode,
@@ -526,6 +647,7 @@ impl CliRunner {
 
         let record = CommandRecord {
             id,
+            program: "git".to_string(),
             repo_path: request.repo_path.clone(),
             args: args.clone(),
             mode: request.mode,

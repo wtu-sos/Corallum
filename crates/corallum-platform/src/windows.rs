@@ -6,7 +6,8 @@ use std::process::{Command, Stdio};
 use directories::ProjectDirs;
 
 use crate::{
-    PlatformError, PlatformServices, TerminalProgram, find_on_path, strip_extended_prefix,
+    ExternalToolPreset, PlatformError, PlatformServices, TerminalProgram, find_on_path,
+    strip_extended_prefix,
 };
 
 /// `CREATE_NO_WINDOW` from the Win32 process creation flags.
@@ -144,6 +145,211 @@ impl PlatformServices for WindowsPlatformServices {
                 source,
             })
     }
+
+    fn detect_external_tools(&self) -> Vec<ExternalToolPreset> {
+        let mut tools = Vec::new();
+        let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+
+        // VS Code
+        let mut vscode = Vec::new();
+        if let Some(found) = find_on_path("code.cmd") {
+            vscode.push(found);
+        }
+        if let Some(l) = &local {
+            vscode.push(l.join(r"Programs\Microsoft VS Code\Code.exe"));
+        }
+        if let Some(p) = &pf {
+            vscode.push(p.join(r"Microsoft VS Code\Code.exe"));
+        }
+        if let Some(program) = first_existing(&vscode) {
+            tools.push(ExternalToolPreset {
+                id: "vscode".to_string(),
+                name: "VS Code".to_string(),
+                program,
+                diff_args: vec![
+                    "--wait".into(),
+                    "--diff".into(),
+                    "$LOCAL".into(),
+                    "$REMOTE".into(),
+                ],
+                merge_args: vec![
+                    "--wait".into(),
+                    "--merge".into(),
+                    "$REMOTE".into(),
+                    "$LOCAL".into(),
+                    "$BASE".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: true,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+
+        // Beyond Compare
+        let mut bcomp = Vec::new();
+        if let Some(found) = find_on_path("BComp.exe") {
+            bcomp.push(found);
+        }
+        for root in [&pf, &pf86].into_iter().flatten() {
+            bcomp.push(root.join(r"Beyond Compare 5\BComp.exe"));
+            bcomp.push(root.join(r"Beyond Compare 4\BComp.exe"));
+        }
+        if let Some(program) = first_existing(&bcomp) {
+            tools.push(ExternalToolPreset {
+                id: "bcompare".to_string(),
+                name: "Beyond Compare".to_string(),
+                program,
+                diff_args: vec!["$LOCAL".into(), "$REMOTE".into()],
+                merge_args: vec![
+                    "$LOCAL".into(),
+                    "$REMOTE".into(),
+                    "$BASE".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: false,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+
+        // KDiff3
+        let mut kdiff3 = Vec::new();
+        if let Some(found) = find_on_path("kdiff3.exe") {
+            kdiff3.push(found);
+        }
+        for root in [&pf, &pf86].into_iter().flatten() {
+            kdiff3.push(root.join(r"KDiff3\kdiff3.exe"));
+        }
+        if let Some(program) = first_existing(&kdiff3) {
+            tools.push(ExternalToolPreset {
+                id: "kdiff3".to_string(),
+                name: "KDiff3".to_string(),
+                program,
+                diff_args: vec!["$LOCAL".into(), "$REMOTE".into()],
+                merge_args: vec![
+                    "$BASE".into(),
+                    "$LOCAL".into(),
+                    "$REMOTE".into(),
+                    "-o".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: false,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+
+        // WinMerge
+        let mut winmerge = Vec::new();
+        if let Some(found) = find_on_path("WinMergeU.exe") {
+            winmerge.push(found);
+        }
+        for root in [&pf, &pf86].into_iter().flatten() {
+            winmerge.push(root.join(r"WinMerge\WinMergeU.exe"));
+        }
+        if let Some(program) = first_existing(&winmerge) {
+            tools.push(ExternalToolPreset {
+                id: "winmerge".to_string(),
+                name: "WinMerge".to_string(),
+                program,
+                diff_args: vec!["/e".into(), "/u".into(), "$LOCAL".into(), "$REMOTE".into()],
+                merge_args: vec![
+                    "/e".into(),
+                    "/u".into(),
+                    "/fm".into(),
+                    "$LOCAL".into(),
+                    "$BASE".into(),
+                    "$REMOTE".into(),
+                    "/o".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: false,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+
+        // P4Merge
+        let mut p4merge = Vec::new();
+        if let Some(found) = find_on_path("p4merge.exe") {
+            p4merge.push(found);
+        }
+        for root in [&pf, &pf86].into_iter().flatten() {
+            p4merge.push(root.join(r"Perforce\p4merge.exe"));
+        }
+        if let Some(program) = first_existing(&p4merge) {
+            tools.push(ExternalToolPreset {
+                id: "p4merge".to_string(),
+                name: "P4Merge".to_string(),
+                program,
+                diff_args: vec!["$LOCAL".into(), "$REMOTE".into()],
+                merge_args: vec![
+                    "$BASE".into(),
+                    "$REMOTE".into(),
+                    "$LOCAL".into(),
+                    "$MERGED".into(),
+                ],
+                supports_editor: false,
+                supports_diff: true,
+                supports_merge: true,
+            });
+        }
+
+        tools
+    }
+
+    fn launch_external_detached(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<(), PlatformError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|source| PlatformError::Launch {
+                program: program.display().to_string(),
+                source,
+            })
+    }
+
+    fn run_external_wait(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<Option<i32>, PlatformError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd {
+            command.current_dir(dir);
+        }
+        let status = command.status().map_err(|source| PlatformError::Launch {
+            program: program.display().to_string(),
+            source,
+        })?;
+        Ok(status.code())
+    }
+}
+
+fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.is_file()).cloned()
 }
 
 /// Build the command used to open `terminal` in `dir` (visible window).

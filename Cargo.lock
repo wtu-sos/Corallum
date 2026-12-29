@@ -1046,6 +1046,7 @@ dependencies = [
  "corallum-platform",
  "corallum-workspace",
  "gpui-kit",
+ "uuid",
 ]
 
 [[package]]
@@ -1060,6 +1061,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.27",
+ "toml 0.8.23",
  "uuid",
 ]
 

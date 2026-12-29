@@ -6,8 +6,10 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use corallum_core::advanced_ops::{self, MergeOptions};
 use corallum_core::gix_repo::{HeadInfo, RefInfo};
 use corallum_core::ops::{self, RemoteInfo, StashEntry};
+use corallum_core::submodule::{self, SubmoduleState};
 
 use super::RepoView;
 use crate::dialogs;
@@ -20,6 +22,7 @@ pub struct SidebarSections {
     pub remote_branches: bool,
     pub tags: bool,
     pub stashes: bool,
+    pub submodules: bool,
     pub remotes: bool,
 }
 
@@ -30,6 +33,7 @@ impl Default for SidebarSections {
             remote_branches: true,
             tags: true,
             stashes: true,
+            submodules: true,
             remotes: true,
         }
     }
@@ -44,6 +48,9 @@ impl RepoView {
         let fg = theme.foreground;
         let primary = theme.primary;
         let primary_fg = theme.primary_foreground;
+        let success = theme.success;
+        let danger = theme.danger;
+        let warning = theme.warning;
 
         let (local_branches, remote_branches, tags, stashes, remotes, head_branch, loaded) = {
             let repo = self.repo.read(cx);
@@ -357,6 +364,105 @@ impl RepoView {
             }
         }
 
+        // ---------------- Submodules ----------------
+        let submodules = self.repo.read(cx).submodules.clone();
+        let sub_open = self.sidebar_sections.submodules;
+        let sub_toggle = Button::new("sidebar-toggle-submodules")
+            .ghost()
+            .compact()
+            .label(if sub_open { "▾" } else { "▸" })
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.sidebar_sections.submodules = !this.sidebar_sections.submodules;
+                cx.notify();
+            }));
+        list = list.child(
+            h_flex()
+                .mt_2()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .child(sub_toggle)
+                .child(widgets::section_title(
+                    format!("Submodules ({})", submodules.len()),
+                    muted_fg,
+                ))
+                .child(div().flex_1())
+                .when(!submodules.is_empty(), |row| {
+                    row.child(
+                        Button::new("sidebar-sub-update-all")
+                            .ghost()
+                            .compact()
+                            .label("更新")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.run_simple_op("更新子模块", cx, |runner, root| {
+                                    submodule::submodule_update(&runner, &root, None, true, true)
+                                        .map_err(|err| err.to_string())
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("sidebar-sub-sync-all")
+                            .ghost()
+                            .compact()
+                            .label("同步")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.run_simple_op("同步子模块", cx, |runner, root| {
+                                    submodule::submodule_sync(&runner, &root, None)
+                                        .map_err(|err| err.to_string())
+                                });
+                            })),
+                    )
+                }),
+        );
+        if sub_open {
+            if submodules.is_empty() {
+                list = list.child(widgets::empty_hint("(无子模块)", muted_fg));
+            }
+            for sub in submodules {
+                let sub_path = self.repo.read(cx).root.join(&sub.path);
+                let badge_color = match sub.state {
+                    SubmoduleState::Clean => success,
+                    SubmoduleState::Conflict => danger,
+                    _ => warning,
+                };
+                list = list.child(
+                    h_flex()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .child(sub.path.clone()),
+                        )
+                        .child(widgets::chip(
+                            sub.state.label(),
+                            badge_color.opacity(0.25),
+                            badge_color,
+                        ))
+                        .child(
+                            Button::new(format!("sub-open:{}:{}", self.id, sub.path))
+                                .ghost()
+                                .compact()
+                                .label("打开")
+                                .on_click(move |_, _window, cx| {
+                                    if sub_path.is_dir() {
+                                        crate::main_shell::open_secondary_window_for(
+                                            cx,
+                                            Some(sub_path.clone()),
+                                        );
+                                    }
+                                }),
+                        ),
+                );
+            }
+        }
+
         // ---------------- Remotes ----------------
         let open = self.sidebar_sections.remotes;
         let toggle = Button::new("sidebar-toggle-remotes")
@@ -521,6 +627,51 @@ impl RepoView {
             row = row.child(widgets::chip("HEAD", primary, primary_fg));
         }
         if branch.target_oid.is_some() {
+            if !is_current {
+                let m_name = name.clone();
+                let r_name = name.clone();
+                let git_dir_m = self.repo.read(cx).git_dir.clone();
+                let git_dir_r = git_dir_m.clone();
+                row = row
+                    .child(
+                        Button::new(format!("branch-merge:{:?}:{}", self.id, name))
+                            .ghost()
+                            .compact()
+                            .label("合")
+                            .tooltip("合并到当前分支")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                let target = m_name.clone();
+                                let gd = git_dir_m.clone();
+                                this.run_simple_op("合并分支", cx, move |runner, root| {
+                                    advanced_ops::merge(
+                                        &runner,
+                                        &root,
+                                        &gd,
+                                        &target,
+                                        MergeOptions::default(),
+                                    )
+                                    .map(|_| ())
+                                    .map_err(|err| err.to_string())
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new(format!("branch-rebase:{:?}:{}", self.id, name))
+                            .ghost()
+                            .compact()
+                            .label("变")
+                            .tooltip("变基到该分支")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                let target = r_name.clone();
+                                let gd = git_dir_r.clone();
+                                this.run_simple_op("变基", cx, move |runner, root| {
+                                    advanced_ops::rebase(&runner, &root, &gd, &target)
+                                        .map(|_| ())
+                                        .map_err(|err| err.to_string())
+                                });
+                            })),
+                    );
+            }
             row = row.child(rename_btn).child(delete_btn);
         }
         row.into_any_element()

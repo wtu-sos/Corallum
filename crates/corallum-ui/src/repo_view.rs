@@ -6,25 +6,38 @@
 
 mod changes;
 mod graph;
+mod hunk_view;
 mod inspector;
+mod inspector_tabs;
+mod reflog;
 mod sidebar;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use corallum_core::advanced_ops::{self, ReflogEntry};
+use corallum_core::blame::{BlameLine, FileHistoryEntry};
 use corallum_core::diff::{self, CommitFileChange, DiffOptions, FileDiff, FileDiffStatus};
-use corallum_core::gix_repo::{CommitDetail, CommitSummary};
+use corallum_core::gix_repo::{CommitDetail, CommitSummary, WalkScope};
+use corallum_core::operation_state::RepoOperationState;
 use corallum_core::ops;
+use corallum_core::patch_io::{self, ArchiveFormat};
+use corallum_core::search::CommitSearchFilter;
+use corallum_core::tree::{BlobPreview, TreeEntry};
 use corallum_workspace::RefreshScope;
 
 use crate::app_state::AppState;
+use crate::dialogs;
+use crate::i18n;
 use crate::repo_entity::RepoEntity;
 use crate::widgets;
 
@@ -33,10 +46,25 @@ static NEXT_VIEW_ID: AtomicUsize = AtomicUsize::new(1);
 /// Center pane mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CenterMode {
-    /// Commit graph with history list.
+    /// Commit graph with history list and filter bar.
     Graph,
-    /// Working tree changes (staged / unstaged / untracked) + commit composer.
+    /// Working tree changes (staged / unstaged / untracked / conflicted) + commit composer.
     Changes,
+    /// HEAD Reflog browsing & recovery.
+    Reflog,
+}
+
+/// Right-hand inspector tab mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorMode {
+    /// Selected commit details & Diff viewer / Hunk staging view.
+    Details,
+    /// Cross-rename File History (`git log --follow -M`).
+    FileHistory,
+    /// Drillable Blame (`git blame --porcelain`).
+    Blame,
+    /// `gix`-backed commit File Tree browser.
+    Tree,
 }
 
 /// What file diff is currently shown in the inspector's diff viewer.
@@ -139,6 +167,41 @@ pub struct RepoView {
     pub notice: Option<(String, bool)>,
     /// Last observed [`RepoEntity::revision`].
     pub last_revision: u64,
+    /// Current right-hand inspector mode.
+    pub inspector_mode: InspectorMode,
+    /// Interactive Hunk/line staging view toggle (for working-tree text diffs).
+    pub hunk_staging_mode: bool,
+    /// Selected changed lines per hunk index in Hunk staging mode.
+    pub selected_hunk_lines: BTreeMap<usize, BTreeSet<usize>>,
+    /// Anchor `(hunk_idx, line_idx)` for Shift-click range selection.
+    pub last_line_anchor: Option<(usize, usize)>,
+    /// Reflog entries and loading state.
+    pub reflog_entries: Vec<ReflogEntry>,
+    pub reflog_loading: bool,
+    /// Commit graph filter controls and results.
+    pub filter_open: bool,
+    pub filter_grep_input: Entity<InputState>,
+    pub filter_author_input: Entity<InputState>,
+    pub filter_path_input: Entity<InputState>,
+    pub filter_scope: WalkScope,
+    pub filter_results: Option<Vec<CommitSummary>>,
+    pub filter_loading: bool,
+    pub filter_seq: u64,
+    /// File History tab state.
+    pub history_path: Option<String>,
+    pub history_entries: Vec<FileHistoryEntry>,
+    pub history_loading: bool,
+    /// Blame tab state.
+    pub blame_path: Option<String>,
+    pub blame_rev: Option<String>,
+    pub blame_lines: Vec<BlameLine>,
+    pub blame_loading: bool,
+    pub blame_stack: Vec<(String, Option<String>)>,
+    /// Commit File Tree tab state.
+    pub tree_dir: String,
+    pub tree_entries: Vec<TreeEntry>,
+    pub tree_preview: Option<BlobPreview>,
+    pub tree_loading: bool,
     _repo_sub: Subscription,
 }
 
@@ -148,6 +211,11 @@ impl RepoView {
         let message_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("提交信息（第一行为标题，空行后为详细说明）")
         });
+        let filter_grep_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("关键字 (--grep)…"));
+        let filter_author_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("作者 (--author)…"));
+        let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径过滤…"));
         let history = {
             let key = repo.read(cx).root.clone();
             let platform = AppState::platform(cx);
@@ -186,10 +254,92 @@ impl RepoView {
             progress: None,
             notice: None,
             last_revision: 0,
+            inspector_mode: InspectorMode::Details,
+            hunk_staging_mode: true,
+            selected_hunk_lines: BTreeMap::new(),
+            last_line_anchor: None,
+            reflog_entries: Vec::new(),
+            reflog_loading: false,
+            filter_open: false,
+            filter_grep_input,
+            filter_author_input,
+            filter_path_input,
+            filter_scope: WalkScope::AllRefs,
+            filter_results: None,
+            filter_loading: false,
+            filter_seq: 0,
+            history_path: None,
+            history_entries: Vec::new(),
+            history_loading: false,
+            blame_path: None,
+            blame_rev: None,
+            blame_lines: Vec::new(),
+            blame_loading: false,
+            blame_stack: Vec::new(),
+            tree_dir: String::new(),
+            tree_entries: Vec::new(),
+            tree_preview: None,
+            tree_loading: false,
             _repo_sub: repo_sub,
         };
         view.sync_with_repo(cx);
         view
+    }
+
+    /// Switch the center pane mode (used by Command Palette and tab buttons).
+    pub fn set_center_mode(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
+        self.center_mode = mode;
+        if mode == CenterMode::Reflog {
+            self.load_reflog(cx);
+        }
+        cx.notify();
+    }
+
+    /// Execute the commit graph search filter asynchronously, cancelling any
+    /// stale prior query via generation sequence number.
+    pub fn apply_graph_filter(&mut self, cx: &mut Context<Self>) {
+        let filter = CommitSearchFilter {
+            grep: self.filter_grep_input.read(cx).value().to_string(),
+            author: self.filter_author_input.read(cx).value().to_string(),
+            path: self.filter_path_input.read(cx).value().to_string(),
+            since: String::new(),
+            until: String::new(),
+            scope: self.filter_scope,
+        };
+        if !filter.has_criteria() {
+            self.filter_results = None;
+            self.filter_loading = false;
+            self.filter_seq = self.filter_seq.wrapping_add(1);
+            cx.notify();
+            return;
+        }
+        self.filter_seq = self.filter_seq.wrapping_add(1);
+        let seq = self.filter_seq;
+        self.filter_loading = true;
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    corallum_core::search::search_commits(&runner, &root, &filter, 0, 200, None)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.filter_seq != seq {
+                    return;
+                }
+                this.filter_loading = false;
+                match result {
+                    Ok(page) => this.filter_results = Some(page.commits),
+                    Err(err) => this.notice = Some((format!("搜索失败：{err}"), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// React to a new [`RepoEntity::revision`]: refresh default selection and
@@ -280,13 +430,19 @@ impl RepoView {
         }
 
         let runner = AppState::runner(cx);
-        let root = self.repo.read(cx).root.clone();
-        let gix = Arc::clone(&self.repo.read(cx).gix);
+        let gix_cache = AppState::gix_cache(cx);
+        let (root, repo_key) = {
+            let repo = self.repo.read(cx);
+            (repo.root.clone(), repo.repo_key.clone())
+        };
         cx.spawn(async move |this, cx| {
             let oid_bg = oid.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&repo_key, &root)
+                        .map_err(|err| format!("打开仓库失败：{err}"))?;
                     let detail = gix
                         .get_commit(&oid_bg)
                         .map_err(|err| format!("读取提交详情失败：{err}"))?;
@@ -444,6 +600,8 @@ impl RepoView {
         self.diff_meta = Some(meta);
         self.diff_state = state;
         self.diff_error = None;
+        self.selected_hunk_lines.clear();
+        self.last_line_anchor = None;
     }
 
     /// Toggle between Unified and Split (side-by-side) diff layout.
@@ -564,6 +722,77 @@ impl RepoView {
         if let Some(progress) = &self.progress {
             bar = bar.child(div().text_xs().text_color(muted_fg).child(progress.clone()));
         }
+        let patch_btn = Button::new("repo-apply-patch")
+            .ghost()
+            .compact()
+            .label("应用补丁")
+            .on_click(cx.listener(|_this, _, window, cx| {
+                let entity = cx.entity();
+                dialogs::prompt_input_dialog(
+                    window,
+                    cx,
+                    "应用补丁 (git am / apply)",
+                    "输入 .patch 文件路径（使用 git am 应用邮箱格式补丁）：",
+                    r"例如：D:\temp\0001-feat.patch",
+                    None,
+                    "应用",
+                    false,
+                    move |raw, _window, cx| {
+                        if raw.is_empty() {
+                            return;
+                        }
+                        let path = PathBuf::from(raw);
+                        entity.update(cx, |this, cx| {
+                            this.run_simple_op("应用补丁", cx, move |runner, root| {
+                                patch_io::am_patch(&runner, &root, &path)
+                                    .map_err(|err| err.to_string())
+                            });
+                        });
+                    },
+                );
+            }));
+        let archive_btn = Button::new("repo-archive")
+            .ghost()
+            .compact()
+            .label("导出归档")
+            .on_click(cx.listener(|this, _, window, cx| {
+                let entity = cx.entity();
+                let rev = this
+                    .selected_commit
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string());
+                let suggested = format!("{}.zip", this.repo.read(cx).display_name());
+                dialogs::prompt_input_dialog(
+                    window,
+                    cx,
+                    "导出 Zip 归档",
+                    format!("导出版本 {} 为 .zip 文件：", &rev[..rev.len().min(8)]),
+                    r"例如：D:\temp\snapshot.zip",
+                    Some(&suggested),
+                    "导出",
+                    false,
+                    move |raw, _window, cx| {
+                        if raw.is_empty() {
+                            return;
+                        }
+                        let out = PathBuf::from(raw);
+                        let rev = rev.clone();
+                        entity.update(cx, |this, cx| {
+                            this.run_simple_op("导出归档", cx, move |runner, root| {
+                                patch_io::export_archive(
+                                    &runner,
+                                    &root,
+                                    &rev,
+                                    ArchiveFormat::Zip,
+                                    &out,
+                                )
+                                .map_err(|err| err.to_string())
+                            });
+                        });
+                    },
+                );
+            }));
+
         bar = bar
             .child(div().flex_1())
             .child(refresh_btn)
@@ -571,10 +800,112 @@ impl RepoView {
             .child(pull_btn)
             .child(push_btn)
             .child(widgets::toolbar_divider(border))
+            .child(patch_btn)
+            .child(archive_btn)
+            .child(widgets::toolbar_divider(border))
             .child(reveal_btn)
             .child(terminal_btn);
 
         let mut container = v_flex().w_full().child(bar);
+
+        // In-progress operation banner (Merge / Rebase / Cherry-pick / Revert / Bisect).
+        let (operation, conflict_count, git_dir) = {
+            let repo = self.repo.read(cx);
+            (
+                repo.operation.clone(),
+                repo.status.conflicted.len(),
+                repo.git_dir.clone(),
+            )
+        };
+        if let Some(op_info) = operation {
+            let lang = AppState::language(cx);
+            let step_text = match (op_info.step, op_info.total_steps) {
+                (Some(s), Some(t)) => format!("（第 {s} / {t} 步）"),
+                _ => String::new(),
+            };
+            let banner_text = format!(
+                "{} 进行中{step_text} — {} 个冲突文件",
+                op_info.state.badge_label(),
+                conflict_count
+            );
+            let git_cont = git_dir.clone();
+            let git_skip = git_dir.clone();
+            let git_abort = git_dir.clone();
+            let supports_skip = matches!(
+                op_info.state,
+                RepoOperationState::Rebasing
+                    | RepoOperationState::CherryPicking
+                    | RepoOperationState::Reverting
+            );
+            let supports_continue = op_info.state != RepoOperationState::Bisecting;
+            let mut banner = h_flex()
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(danger.opacity(0.6))
+                .bg(danger.opacity(0.14))
+                .child(widgets::chip(
+                    op_info.state.badge_label(),
+                    danger,
+                    primary_fg,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(banner_text),
+                );
+            if supports_continue {
+                banner = banner.child(
+                    Button::new("op-continue")
+                        .primary()
+                        .compact()
+                        .label(i18n::t(lang, "op.continue"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let git_dir = git_cont.clone();
+                            this.run_simple_op("Continue", cx, move |runner, root| {
+                                advanced_ops::continue_operation(&runner, &root, &git_dir)
+                                    .map(|_| ())
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                );
+            }
+            if supports_skip {
+                banner = banner.child(
+                    Button::new("op-skip")
+                        .outline()
+                        .compact()
+                        .label(i18n::t(lang, "op.skip"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let git_dir = git_skip.clone();
+                            this.run_simple_op("Skip", cx, move |runner, root| {
+                                advanced_ops::skip_operation(&runner, &root, &git_dir)
+                                    .map(|_| ())
+                                    .map_err(|err| err.to_string())
+                            });
+                        })),
+                );
+            }
+            banner = banner.child(
+                Button::new("op-abort")
+                    .outline()
+                    .compact()
+                    .label(i18n::t(lang, "op.abort"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let git_dir = git_abort.clone();
+                        this.run_simple_op("Abort", cx, move |runner, root| {
+                            advanced_ops::abort_operation(&runner, &root, &git_dir)
+                                .map_err(|err| err.to_string())
+                        });
+                    })),
+            );
+            container = container.child(banner);
+        }
 
         if let Some(err) = error {
             container = container.child(
@@ -660,6 +991,12 @@ impl RepoView {
                 .label(changes_label)
         };
 
+        let reflog_btn = if self.center_mode == CenterMode::Reflog {
+            Button::new("center-mode-reflog").primary().label("Reflog")
+        } else {
+            Button::new("center-mode-reflog").ghost().label("Reflog")
+        };
+
         let header = h_flex()
             .w_full()
             .px_2()
@@ -669,18 +1006,20 @@ impl RepoView {
             .border_b_1()
             .border_color(border)
             .child(graph_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.center_mode = CenterMode::Graph;
-                cx.notify();
+                this.set_center_mode(CenterMode::Graph, cx);
             })))
             .child(changes_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.center_mode = CenterMode::Changes;
-                cx.notify();
+                this.set_center_mode(CenterMode::Changes, cx);
+            })))
+            .child(reflog_btn.on_click(cx.listener(|this, _, _window, cx| {
+                this.set_center_mode(CenterMode::Reflog, cx);
             })))
             .child(div().flex_1());
 
         let body = match self.center_mode {
             CenterMode::Graph => self.render_graph(cx),
             CenterMode::Changes => self.render_changes(cx),
+            CenterMode::Reflog => self.render_reflog(cx),
         };
 
         v_flex()

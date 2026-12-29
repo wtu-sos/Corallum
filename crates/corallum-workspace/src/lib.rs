@@ -10,10 +10,30 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod config;
+pub mod gitworkspace;
+pub mod poller;
 pub mod recent;
 pub mod refresh;
 pub mod watcher;
+pub mod watcher_pool;
+pub mod workspace_store;
 
+pub use config::{
+    AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext, ToolSetting,
+};
+
+pub use corallum_core::RepoOperationState;
+pub use gitworkspace::{
+    GITWORKSPACE_SCHEMA_VERSION, GitWorkspaceError, GitWorkspaceFile, GitWorkspaceGroup,
+    GitWorkspaceRepo, ImportReport, MissingWorkspaceRepo, build_gitworkspace, export_gitworkspace,
+    import_gitworkspace, import_gitworkspace_model, make_relative_forward_slash,
+};
+pub use poller::{
+    BadgeUpdateEvent, DEFAULT_FULL_REFRESH_INTERVAL, DEFAULT_MAX_CONCURRENCY,
+    DEFAULT_POLL_INTERVAL, PollTarget, PollerConfig, PollingScheduler, RepoMetaFingerprint,
+    count_stashes_fast, probe_repo_badge,
+};
 pub use recent::{
     AppPersistedState, MAX_COMMIT_MESSAGE_HISTORY, RecentRepoEntry, RecentReposStore,
     RecentSortOrder, STATE_SCHEMA_VERSION, StoreError,
@@ -23,6 +43,8 @@ pub use watcher::{
     IGNORED_WORKTREE_DIRS, METADATA_DEBOUNCE, RepoWatcher, WORKTREE_DEBOUNCE, WatchChannel,
     WatchEvent, WatcherError,
 };
+pub use watcher_pool::{MAX_WATCHERS, PoolWatchEvent, WatcherPool};
+pub use workspace_store::{WorkspaceStore, WorkspaceStoreError};
 
 /// A named collection of repositories (Fork-style repository manager super
 /// set).
@@ -117,20 +139,19 @@ pub struct RepoEntry {
     pub last_opened: Option<DateTime<Utc>>,
 }
 
-/// An in-progress multi-step Git operation detected in a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RepoOperationState {
-    /// Merge with conflicts or awaiting commit.
-    Merging,
-    /// Interactive or non-interactive rebase in progress.
-    Rebasing,
-    /// Cherry-pick in progress.
-    CherryPicking,
-    /// Revert in progress.
-    Reverting,
-    /// Bisect session in progress.
-    Bisecting,
+impl RepoEntry {
+    /// Display name: alias when set and non-empty, otherwise the folder name.
+    pub fn display_name(&self) -> String {
+        if let Some(alias) = &self.alias
+            && !alias.trim().is_empty()
+        {
+            return alias.clone();
+        }
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
 }
 
 /// Compact repository status summary used for badges in the Workspace UI.

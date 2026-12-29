@@ -2,6 +2,7 @@
 
 pub mod app_state;
 pub mod dialogs;
+pub mod i18n;
 pub mod main_shell;
 pub mod repo_entity;
 pub mod repo_view;

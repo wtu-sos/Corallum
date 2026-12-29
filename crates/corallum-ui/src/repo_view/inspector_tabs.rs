@@ -1,0 +1,567 @@
+//! Inspector secondary tabs: cross-rename File History (`--follow -M`),
+//! drillable Blame (`--porcelain`), and `gix`-backed Commit File Tree browser.
+
+use std::path::PathBuf;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use corallum_core::blame;
+use corallum_core::tree::{self, DEFAULT_MAX_BLOB_BYTES, TreeEntryKind};
+
+use super::{DiffSelection, InspectorMode, RepoView, format_timestamp};
+use crate::app_state::AppState;
+use crate::dialogs;
+use crate::widgets;
+
+impl RepoView {
+    /// Open and load File History for `rel_path`.
+    pub fn open_file_history(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        self.inspector_mode = InspectorMode::FileHistory;
+        self.history_path = Some(rel_path.clone());
+        self.history_loading = true;
+        self.history_entries.clear();
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    blame::file_history(&runner, &root, &rel_path, 100)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.history_loading = false;
+                match result {
+                    Ok(entries) => this.history_entries = entries,
+                    Err(err) => this.notice = Some((format!("读取文件历史失败：{err}"), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Open and load Blame for `rel_path` at optional `rev`.
+    pub fn open_blame(
+        &mut self,
+        rel_path: String,
+        rev: Option<String>,
+        push_stack: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if push_stack && let Some(prev_path) = self.blame_path.clone() {
+            self.blame_stack.push((prev_path, self.blame_rev.clone()));
+        } else if !push_stack {
+            self.blame_stack.clear();
+        }
+        self.inspector_mode = InspectorMode::Blame;
+        self.blame_path = Some(rel_path.clone());
+        self.blame_rev = rev.clone();
+        self.blame_loading = true;
+        self.blame_lines.clear();
+
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    blame::file_blame(&runner, &root, &rel_path, rev.as_deref())
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.blame_loading = false;
+                match result {
+                    Ok(lines) => this.blame_lines = lines,
+                    Err(err) => this.notice = Some((format!("读取 Blame 失败：{err}"), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Browse directory `dir_path` inside `commit_oid` using `gix`.
+    pub fn load_tree_dir(&mut self, commit_oid: String, dir_path: String, cx: &mut Context<Self>) {
+        self.inspector_mode = InspectorMode::Tree;
+        self.tree_dir = dir_path.clone();
+        self.tree_loading = true;
+        self.tree_preview = None;
+        let gix_cache = AppState::gix_cache(cx);
+        let key = self.repo.read(cx).repo_key.clone();
+        let root = self.repo.read(cx).root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&key, &root)
+                        .map_err(|err| err.to_string())?;
+                    tree::list_tree_entries(&gix, &commit_oid, &dir_path)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.tree_loading = false;
+                match result {
+                    Ok(entries) => this.tree_entries = entries,
+                    Err(err) => this.notice = Some((format!("读取文件树失败：{err}"), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Preview a blob at `file_path` inside `commit_oid` using `gix`.
+    pub fn load_tree_blob(
+        &mut self,
+        commit_oid: String,
+        file_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tree_loading = true;
+        let gix_cache = AppState::gix_cache(cx);
+        let key = self.repo.read(cx).repo_key.clone();
+        let root = self.repo.read(cx).root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&key, &root)
+                        .map_err(|err| err.to_string())?;
+                    tree::read_blob(&gix, &commit_oid, &file_path, DEFAULT_MAX_BLOB_BYTES)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.tree_loading = false;
+                match result {
+                    Ok(preview) => this.tree_preview = Some(preview),
+                    Err(err) => this.notice = Some((format!("读取文件失败：{err}"), true)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_file_history_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono = theme.mono_font_family.clone();
+
+        let title = self
+            .history_path
+            .clone()
+            .unwrap_or_else(|| "未选择文件".to_string());
+        let mut col = v_flex()
+            .w_full()
+            .gap_1()
+            .p_3()
+            .child(widgets::section_title(
+                format!("文件历史 (--follow) · {title}"),
+                muted_fg,
+            ));
+
+        if self.history_loading {
+            col = col.child(widgets::empty_hint("正在加载文件历史…", muted_fg));
+        } else if self.history_entries.is_empty() {
+            col = col.child(widgets::empty_hint(
+                "在变更文件或文件树中点击“历史”查看跨重命名演进。",
+                muted_fg,
+            ));
+        } else {
+            let entries = self.history_entries.clone();
+            for (idx, entry) in entries.into_iter().enumerate() {
+                let cid = entry.commit_id.clone();
+                let path = entry.path_at_commit.clone();
+                let status_text = entry.status.clone();
+                col = col.child(
+                    h_flex()
+                        .id(ElementId::from(format!("fhist:{}:{idx}", self.id)))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .rounded_md()
+                        .bg(muted.opacity(0.24))
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.inspector_mode = InspectorMode::Details;
+                            this.select_commit(cid.clone(), cx);
+                            this.load_diff(
+                                DiffSelection::Commit {
+                                    commit_id: cid.clone(),
+                                    path: path.clone(),
+                                },
+                                false,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .text_color(primary)
+                                .child(entry.short_id),
+                        )
+                        .child(div().text_xs().text_color(muted_fg).child(status_text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .child(entry.summary),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(format_timestamp(entry.author_timestamp)),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id(ElementId::from(format!("fhist-scroll:{}", self.id)))
+            .size_full()
+            .overflow_y_scroll()
+            .child(col)
+            .into_any_element()
+    }
+
+    pub(super) fn render_blame_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono = theme.mono_font_family.clone();
+
+        let path_label = self
+            .blame_path
+            .clone()
+            .unwrap_or_else(|| "未选择文件".to_string());
+        let rev_label = self
+            .blame_rev
+            .as_deref()
+            .map(|r| &r[..r.len().min(8)])
+            .unwrap_or("HEAD");
+
+        let mut header = h_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .child(widgets::section_title(
+                format!("Blame · {path_label} @ {rev_label}"),
+                muted_fg,
+            ))
+            .child(div().flex_1());
+
+        if let Some((prev_path, prev_rev)) = self.blame_stack.last().cloned() {
+            header = header.child(
+                Button::new(format!("blame-back:{}", self.id))
+                    .outline()
+                    .compact()
+                    .label("← 返回上层")
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.blame_stack.pop();
+                        this.open_blame(prev_path.clone(), prev_rev.clone(), false, cx);
+                    })),
+            );
+        }
+
+        let mut body = v_flex().w_full().p_2().gap_0();
+        if self.blame_loading {
+            body = body.child(widgets::empty_hint("正在执行 git blame…", muted_fg));
+        } else if self.blame_lines.is_empty() {
+            body = body.child(widgets::empty_hint(
+                "在变更文件或文件树中点击“Blame”查看逐行归属。",
+                muted_fg,
+            ));
+        } else {
+            let lines = self.blame_lines.clone();
+            for line in lines.into_iter().take(1200) {
+                let cid = line.commit_id.clone();
+                let prev_commit = line.previous_commit.clone();
+                let prev_file = line
+                    .previous_filename
+                    .clone()
+                    .unwrap_or_else(|| line.filename.clone());
+                let mut row = h_flex()
+                    .id(ElementId::from(format!(
+                        "blame-line:{}:{}",
+                        self.id, line.final_lineno
+                    )))
+                    .w_full()
+                    .px_1()
+                    .gap_2()
+                    .font_family(mono.clone())
+                    .text_xs()
+                    .items_center()
+                    .bg(if line.final_lineno % 2 == 0 {
+                        muted.opacity(0.16)
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .child(
+                        Button::new(format!("blame-jmp:{}:{}", self.id, line.final_lineno))
+                            .ghost()
+                            .compact()
+                            .label(line.short_id.clone())
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.select_commit(cid.clone(), cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .truncate()
+                            .text_color(muted_fg)
+                            .child(line.author),
+                    )
+                    .child(
+                        div()
+                            .w(px(34.))
+                            .text_color(muted_fg)
+                            .child(format!("{:>4}", line.final_lineno)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(line.content));
+                if let Some(prev) = prev_commit {
+                    row = row.child(
+                        Button::new(format!("blame-drill:{}:{}", self.id, line.final_lineno))
+                            .ghost()
+                            .compact()
+                            .label("↑追溯")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.open_blame(prev_file.clone(), Some(prev.clone()), true, cx);
+                            })),
+                    );
+                }
+                let _ = primary;
+                body = body.child(row);
+            }
+        }
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(header)
+            .child(
+                div()
+                    .id(ElementId::from(format!("blame-scroll:{}", self.id)))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_tree_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let fg = theme.foreground;
+        let mono = theme.mono_font_family.clone();
+
+        let Some(commit_oid) = self.selected_commit.clone() else {
+            return widgets::empty_hint("请先在提交图中选择一个提交。", muted_fg);
+        };
+
+        let mut header = h_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .child(widgets::section_title(
+                format!("文件树 · /{}", self.tree_dir),
+                muted_fg,
+            ))
+            .child(div().flex_1());
+
+        if !self.tree_dir.is_empty() {
+            let parent_dir = self
+                .tree_dir
+                .rsplit_once('/')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default();
+            let oid = commit_oid.clone();
+            header = header.child(
+                Button::new(format!("tree-up:{}", self.id))
+                    .outline()
+                    .compact()
+                    .label("↑ 上级")
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.load_tree_dir(oid.clone(), parent_dir.clone(), cx);
+                    })),
+            );
+        }
+
+        let mut col = v_flex().w_full().gap_1().p_2();
+        if self.tree_loading {
+            col = col.child(widgets::empty_hint("正在读取树对象…", muted_fg));
+        } else {
+            let entries = self.tree_entries.clone();
+            for (idx, entry) in entries.into_iter().enumerate() {
+                let oid = commit_oid.clone();
+                let path = entry.path.clone();
+                let is_dir = entry.kind == TreeEntryKind::Directory;
+                let icon = if is_dir { "📁" } else { "📄" };
+                let size_text = entry.size.map(|s| format!("{s} B")).unwrap_or_default();
+                let hist_path = path.clone();
+                let blame_path = path.clone();
+                let mut row = h_flex()
+                    .id(ElementId::from(format!("tree-entry:{}:{idx}", self.id)))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(muted.opacity(0.22))
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        if is_dir {
+                            this.load_tree_dir(oid.clone(), path.clone(), cx);
+                        } else {
+                            this.load_tree_blob(oid.clone(), path.clone(), cx);
+                        }
+                    }))
+                    .child(div().text_xs().child(icon))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(entry.name),
+                    )
+                    .child(div().text_xs().text_color(muted_fg).child(size_text));
+                if !is_dir {
+                    row = row
+                        .child(
+                            Button::new(format!("tree-hist:{}:{idx}", self.id))
+                                .ghost()
+                                .compact()
+                                .label("历史")
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.open_file_history(hist_path.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("tree-blame:{}:{idx}", self.id))
+                                .ghost()
+                                .compact()
+                                .label("Blame")
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.open_blame(blame_path.clone(), None, false, cx);
+                                })),
+                        );
+                }
+                col = col.child(row);
+            }
+        }
+
+        let preview_area = if let Some(preview) = self.tree_preview.clone() {
+            let save_bytes = preview.bytes.clone();
+            let save_name = preview.path.clone();
+            let preview_body: AnyElement = if preview.is_binary {
+                widgets::empty_hint(
+                    format!(
+                        "二进制文件（{} 字节），不支持文本预览。",
+                        preview.total_size
+                    ),
+                    muted_fg,
+                )
+            } else {
+                widgets::mono_lines(&preview.as_text(), 400, &mono, fg)
+            };
+            v_flex()
+                .w_full()
+                .gap_2()
+                .p_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(widgets::section_title(preview.path, muted_fg))
+                        .when(preview.is_truncated, |r| {
+                            r.child(widgets::chip(
+                                "已截断",
+                                theme.warning.opacity(0.25),
+                                theme.warning,
+                            ))
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            Button::new(format!("tree-save:{}", self.id))
+                                .outline()
+                                .compact()
+                                .label("另存为")
+                                .on_click(cx.listener(move |_this, _, window, cx| {
+                                    let bytes = save_bytes.clone();
+                                    let suggested = save_name
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or("snapshot.txt")
+                                        .to_string();
+                                    dialogs::prompt_input_dialog(
+                                        window,
+                                        cx,
+                                        "另存文件快照",
+                                        "输入导出目标文件路径：",
+                                        r"例如：D:\temp\snapshot.txt",
+                                        Some(&suggested),
+                                        "保存",
+                                        false,
+                                        move |dest, _window, _cx| {
+                                            if !dest.is_empty() {
+                                                let _ = std::fs::write(PathBuf::from(dest), &bytes);
+                                            }
+                                        },
+                                    );
+                                })),
+                        ),
+                )
+                .child(preview_body)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(header)
+            .child(
+                div()
+                    .id(ElementId::from(format!("tree-scroll:{}", self.id)))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(col)
+                    .child(preview_area),
+            )
+            .into_any_element()
+    }
+}

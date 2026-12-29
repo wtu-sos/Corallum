@@ -27,6 +27,64 @@ pub struct TerminalProgram {
     pub program: PathBuf,
 }
 
+/// Kind of external developer tool discovered on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalToolKind {
+    /// Text editor (e.g. VS Code, Cursor, Notepad++).
+    Editor,
+    /// 2-way diff viewer.
+    Diff,
+    /// 3-way merge conflict resolver.
+    Merge,
+}
+
+/// An external Diff/Merge/Editor tool preset discovered on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalToolPreset {
+    /// Stable identifier (e.g. `"vscode"`, `"bcompare"`, `"kdiff3"`, `"winmerge"`, `"p4merge"`).
+    pub id: String,
+    /// Display name (e.g. `"VS Code"`).
+    pub name: String,
+    /// Absolute path to the executable.
+    pub program: PathBuf,
+    /// Default argument template for diff (`$LOCAL`, `$REMOTE`).
+    pub diff_args: Vec<String>,
+    /// Default argument template for 3-way merge (`$BASE`, `$LOCAL`, `$REMOTE`, `$MERGED`).
+    pub merge_args: Vec<String>,
+    /// Whether this tool can be used as an editor / diff / merge tool.
+    pub supports_editor: bool,
+    pub supports_diff: bool,
+    pub supports_merge: bool,
+}
+
+/// Expand `$BASE`, `$LOCAL`, `$REMOTE`, `$MERGED` placeholders inside a list
+/// of command arguments without invoking a shell (preserving spaces and UTF-8).
+pub fn expand_tool_args(
+    template: &[String],
+    base: Option<&Path>,
+    local: Option<&Path>,
+    remote: Option<&Path>,
+    merged: Option<&Path>,
+) -> Vec<String> {
+    let replace = |arg: &str| -> String {
+        let mut out = arg.to_string();
+        if let Some(p) = base {
+            out = out.replace("$BASE", &p.to_string_lossy());
+        }
+        if let Some(p) = local {
+            out = out.replace("$LOCAL", &p.to_string_lossy());
+        }
+        if let Some(p) = remote {
+            out = out.replace("$REMOTE", &p.to_string_lossy());
+        }
+        if let Some(p) = merged {
+            out = out.replace("$MERGED", &p.to_string_lossy());
+        }
+        out
+    };
+    template.iter().map(|arg| replace(arg)).collect()
+}
+
 /// Errors returned by external platform actions.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
@@ -78,6 +136,25 @@ pub trait PlatformServices: Send + Sync {
 
     /// Open a visible terminal window with `dir` as its working directory.
     fn open_in_terminal(&self, dir: &Path) -> Result<(), PlatformError>;
+
+    /// Discover installed external Editor/Diff/Merge tools on this machine.
+    fn detect_external_tools(&self) -> Vec<ExternalToolPreset>;
+
+    /// Launch an external tool detached (does not block waiting for exit).
+    fn launch_external_detached(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<(), PlatformError>;
+
+    /// Launch an external tool and block until it exits, returning its exit code.
+    fn run_external_wait(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<Option<i32>, PlatformError>;
 }
 
 /// Create the platform implementation for the current operating system.
@@ -202,5 +279,28 @@ mod tests {
             lexical_normalize(Path::new(r"D:\a\b\..\c"), base),
             PathBuf::from(r"D:\a\c")
         );
+    }
+
+    #[test]
+    fn expand_tool_args_preserves_spaces_and_utf8() {
+        let tpl = vec![
+            "--wait".to_string(),
+            "--merge".to_string(),
+            "$REMOTE".to_string(),
+            "$LOCAL".to_string(),
+            "$BASE".to_string(),
+            "$MERGED".to_string(),
+        ];
+        let expanded = expand_tool_args(
+            &tpl,
+            Some(Path::new(r"D:\my repo\base 文件.txt")),
+            Some(Path::new(r"D:\my repo\ours.txt")),
+            Some(Path::new(r"D:\my repo\theirs.txt")),
+            Some(Path::new(r"D:\my repo\merged.txt")),
+        );
+        assert_eq!(expanded[2], r"D:\my repo\theirs.txt");
+        assert_eq!(expanded[3], r"D:\my repo\ours.txt");
+        assert_eq!(expanded[4], r"D:\my repo\base 文件.txt");
+        assert_eq!(expanded[5], r"D:\my repo\merged.txt");
     }
 }

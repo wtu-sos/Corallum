@@ -1,10 +1,17 @@
-//! Main window root view: header, repository tabs, Repository Manager,
-//! active `RepoView`, command log drawer, and the active-repo filesystem
-//! watcher with focus-aware refresh coalescing.
+//! Main window root view: header (Workspace switcher, Repositories toggle,
+//! Command Palette trigger, Settings), repository tabs, collapsible Workspace
+//! Repositories panel, Repository Manager, active `RepoView`, Command Palette
+//! modal overlay, Command Log drawer, bounded `WatcherPool` (active + pinned
+//! ≤ 8), and staggered `PollingScheduler` for inactive repos.
 
 mod command_log;
+mod command_palette;
 mod repo_manager;
+mod settings_dialog;
+mod workspace_dialogs;
+mod workspace_panel;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,19 +23,44 @@ use gpui_kit::*;
 
 use corallum_core::cli::CancellationToken;
 use corallum_platform::PlatformServices;
-use corallum_workspace::{RecentSortOrder, RefreshScope, RepoWatcher, WatchEvent};
+use corallum_workspace::{
+    BadgeUpdateEvent, MAX_WATCHERS, PollTarget, PollerConfig, PollingScheduler, PoolWatchEvent,
+    RecentSortOrder, RefreshScope, WatcherPool,
+};
 
 use crate::app_state::AppState;
+use crate::i18n;
 use crate::repo_entity::RepoEntity;
 use crate::repo_view::RepoView;
 use crate::ui_kit;
 use crate::widgets;
 
+actions!(
+    corallum,
+    [
+        ToggleCommandPalette,
+        DismissOverlay,
+        PaletteNext,
+        PalettePrev,
+        PaletteConfirm,
+        NextTab,
+        PrevTab,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+    ]
+);
+
 /// One open repository tab.
 pub(super) struct RepoTab {
     pub repo: Entity<RepoEntity>,
     pub view: Entity<RepoView>,
-    /// Keeps the shell subscribed to `RepoEntity` revision notifications.
     _repo_sub: Subscription,
 }
 
@@ -40,6 +72,7 @@ pub struct MainShell {
     pub(super) manager_search: Entity<InputState>,
     pub(super) manager_path: Entity<InputState>,
     pub(super) clone_url: Entity<InputState>,
+    pub(super) ws_search_input: Entity<InputState>,
     pub(super) manager_sort: RecentSortOrder,
     pub(super) manager_error: Option<String>,
     pub(super) manager_notice: Option<String>,
@@ -49,9 +82,13 @@ pub struct MainShell {
     pub(super) log_expanded: bool,
     pub(super) log_errors_only: bool,
     pub(super) is_primary: bool,
-    watcher: Option<RepoWatcher>,
-    watched_key: Option<String>,
-    pending_watch_scope: RefreshScope,
+    pub(super) palette_open: bool,
+    pub(super) palette_input: Entity<InputState>,
+    pub(super) palette_selected: usize,
+    focus_handle: FocusHandle,
+    watcher_pool: Option<WatcherPool>,
+    poller: Option<PollingScheduler>,
+    pending_watch_scopes: HashMap<String, RefreshScope>,
     window_focused: bool,
     _activation_sub: Option<Subscription>,
 }
@@ -63,6 +100,7 @@ impl MainShell {
         is_primary: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let lang = AppState::language(cx);
         let manager_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索最近仓库（名称或路径）…"));
         let manager_path = cx.new(|cx| {
@@ -73,6 +111,29 @@ impl MainShell {
             InputState::new(window, cx)
                 .placeholder("远程仓库 URL，例如 https://github.com/user/repo.git")
         });
+        let ws_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::t(lang, "ws.search_placeholder"))
+        });
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::t(lang, "palette.placeholder"))
+        });
+        let focus_handle = cx.focus_handle();
+
+        // Set up WatcherPool & PollingScheduler feeding a single foreground
+        // drain loop (GPUI 0.3 `AsyncApp` is `!Send`).
+        let (watch_tx, watch_rx) = std::sync::mpsc::channel::<PoolWatchEvent>();
+        let (badge_tx, badge_rx) = std::sync::mpsc::channel::<BadgeUpdateEvent>();
+        let watcher_pool = Some(WatcherPool::new(MAX_WATCHERS, watch_tx));
+        let poller = if is_primary {
+            Some(PollingScheduler::start(
+                AppState::runner(cx),
+                AppState::gix_cache(cx),
+                PollerConfig::default(),
+                badge_tx,
+            ))
+        } else {
+            None
+        };
 
         let window_focused = window.is_window_active();
         let mut shell = Self {
@@ -82,6 +143,7 @@ impl MainShell {
             manager_search,
             manager_path,
             clone_url,
+            ws_search_input,
             manager_sort: RecentSortOrder::LastOpenedDesc,
             manager_error: None,
             manager_notice: None,
@@ -91,20 +153,70 @@ impl MainShell {
             log_expanded: false,
             log_errors_only: false,
             is_primary,
-            watcher: None,
-            watched_key: None,
-            pending_watch_scope: RefreshScope::NONE,
+            palette_open: false,
+            palette_input,
+            palette_selected: 0,
+            focus_handle,
+            watcher_pool,
+            poller,
+            pending_watch_scopes: HashMap::new(),
             window_focused,
             _activation_sub: None,
         };
 
+        // Start foreground drain loop for watcher + poller events.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let mut watch_events = Vec::new();
+                while let Ok(ev) = watch_rx.try_recv() {
+                    watch_events.push(ev);
+                }
+                let mut badge_events = Vec::new();
+                while let Ok(ev) = badge_rx.try_recv() {
+                    badge_events.push(ev);
+                }
+                if (!watch_events.is_empty() || !badge_events.is_empty())
+                    && this
+                        .update(cx, |shell, cx| {
+                            for ev in watch_events {
+                                shell.handle_watch_event(ev, cx);
+                            }
+                            if !badge_events.is_empty() {
+                                let state = cx.global_mut::<AppState>();
+                                for ev in badge_events {
+                                    state.badge_cache.insert(ev.repo_key, ev.summary);
+                                }
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(40))
+                    .await;
+                if this.upgrade().is_none() {
+                    return;
+                }
+            }
+        })
+        .detach();
+
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             this.window_focused = active;
-            if active && !this.pending_watch_scope.is_empty() {
-                let scope = std::mem::take(&mut this.pending_watch_scope);
-                if let Some(tab) = this.active_tab.and_then(|idx| this.tabs.get(idx)) {
-                    tab.repo.update(cx, |repo, cx| repo.refresh(scope, cx));
+            if active && !this.pending_watch_scopes.is_empty() {
+                let pending = std::mem::take(&mut this.pending_watch_scopes);
+                for (key, scope) in pending {
+                    let entity = cx
+                        .global::<AppState>()
+                        .registry
+                        .get(&key)
+                        .and_then(|weak| weak.upgrade());
+                    if let Some(repo) = entity {
+                        repo.update(cx, |repo, cx| repo.refresh(scope, cx));
+                    }
                 }
             }
         });
@@ -140,11 +252,11 @@ impl MainShell {
                 }
                 shell.manager_open = false;
                 shell.manager_error = None;
-                shell.ensure_watcher(cx);
             } else {
                 shell.manager_open = true;
             }
         }
+        shell.reconcile_watchers_and_poller(cx);
         shell
     }
 
@@ -161,7 +273,7 @@ impl MainShell {
                     self.active_tab = Some(index);
                     self.manager_open = false;
                     self.manager_error = None;
-                    self.ensure_watcher(cx);
+                    self.reconcile_watchers_and_poller(cx);
                     self.persist(cx);
                     cx.notify();
                     return;
@@ -178,14 +290,14 @@ impl MainShell {
                 self.active_tab = Some(self.tabs.len() - 1);
                 self.manager_open = false;
                 self.manager_error = None;
-                self.ensure_watcher(cx);
+                self.reconcile_watchers_and_poller(cx);
                 self.persist(cx);
                 cx.notify();
             }
             Err(err) => {
                 self.manager_error = Some(format!("无法打开仓库：{err}"));
                 self.manager_open = true;
-                self.ensure_watcher(cx);
+                self.reconcile_watchers_and_poller(cx);
                 cx.notify();
             }
         }
@@ -197,9 +309,18 @@ impl MainShell {
         }
         self.active_tab = Some(index);
         self.manager_open = false;
-        self.ensure_watcher(cx);
+        self.reconcile_watchers_and_poller(cx);
         self.persist(cx);
         cx.notify();
+    }
+
+    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let current = self.active_tab.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(self.tabs.len() as isize) as usize;
+        self.activate_tab(next, cx);
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -216,18 +337,19 @@ impl MainShell {
             }
             _ => {}
         }
-        self.ensure_watcher(cx);
+        self.reconcile_watchers_and_poller(cx);
         self.persist(cx);
         cx.notify();
     }
 
     fn show_manager(&mut self, cx: &mut Context<Self>) {
         self.manager_open = true;
-        self.ensure_watcher(cx);
+        self.reconcile_watchers_and_poller(cx);
         cx.notify();
     }
 
-    /// Persist open tabs, active repo & theme into `state.json`.
+    /// Persist open tabs, active repo, workspace id, panel state & theme into
+    /// `state.json`.
     pub(super) fn persist(&mut self, cx: &mut Context<Self>) {
         let tabs: Vec<PathBuf> = self
             .tabs
@@ -241,98 +363,117 @@ impl MainShell {
         let state = cx.global_mut::<AppState>();
         state.recent.set_open_tabs(tabs);
         state.recent.set_last_active_repo(active);
+        state
+            .recent
+            .set_active_workspace_id(state.active_workspace_id);
+        state
+            .recent
+            .set_repositories_panel_visible(state.repositories_panel_visible);
         let _ = state.recent.save();
     }
 
-    /// Ensure exactly one watcher is active for the focused repository tab
-    /// (none while the Repository Manager is shown).
-    fn ensure_watcher(&mut self, cx: &mut Context<Self>) {
-        let active = if self.manager_open {
-            None
-        } else {
-            self.active_tab
-                .and_then(|idx| self.tabs.get(idx))
-                .map(|tab| tab.repo.read(cx).root.clone())
-        };
-        let Some(root) = active else {
-            self.watcher = None;
-            self.watched_key = None;
-            return;
-        };
-        let key = AppState::platform(cx).repo_path_key(&root);
-        if self.watched_key.as_deref() == Some(key.as_str()) {
-            return;
+    /// Reconcile `WatcherPool` (active + pinned ≤ 8) and `PollingScheduler`
+    /// (inactive unpinned repos).
+    pub(super) fn reconcile_watchers_and_poller(&mut self, cx: &mut Context<Self>) {
+        let platform = AppState::platform(cx);
+        let mut active: Vec<(String, PathBuf)> = Vec::new();
+        if !self.manager_open
+            && let Some(tab) = self.active_tab.and_then(|idx| self.tabs.get(idx))
+        {
+            let repo = tab.repo.read(cx);
+            active.push((repo.repo_key.clone(), repo.root.clone()));
         }
-        self.watcher = None;
-        self.watched_key = Some(key);
-        self.pending_watch_scope = RefreshScope::NONE;
 
-        // Background watcher threads send events over an mpsc channel; a
-        // foreground polling task drains it and exits automatically once the
-        // watcher (and thus the channel sender) is dropped.
-        let (tx, rx) = std::sync::mpsc::channel::<WatchEvent>();
-        let tx = Arc::new(std::sync::Mutex::new(tx));
-        match RepoWatcher::start(&root, move |event: WatchEvent| {
-            if let Ok(sender) = tx.lock() {
-                let _ = sender.send(event);
+        let (pinned, inactive_poll): (Vec<(String, PathBuf)>, Vec<PollTarget>) = {
+            let state = AppState::get(cx);
+            let mut pinned = Vec::new();
+            let mut all_ws_repos = Vec::new();
+            if let Some(ws) = state
+                .active_workspace_id
+                .and_then(|id| state.workspaces.get(id))
+            {
+                for entry in &ws.repos {
+                    if !entry.path.is_dir() {
+                        continue;
+                    }
+                    let key = platform.repo_path_key(&entry.path);
+                    if entry.pinned {
+                        pinned.push((key.clone(), entry.path.clone()));
+                    }
+                    all_ws_repos.push((key, entry.path.clone()));
+                }
             }
-        }) {
-            Ok(watcher) => self.watcher = Some(watcher),
-            Err(err) => {
-                eprintln!("corallum: failed to start repository watcher: {err}");
+            let active_key_set: HashSet<String> = active.iter().map(|(k, _)| k.clone()).collect();
+            let pinned_key_set: HashSet<String> = pinned
+                .iter()
+                .take(MAX_WATCHERS.saturating_sub(active.len()))
+                .map(|(k, _)| k.clone())
+                .collect();
+            let poll_targets = all_ws_repos
+                .into_iter()
+                .filter(|(k, _)| !active_key_set.contains(k) && !pinned_key_set.contains(k))
+                .map(|(repo_key, repo_path)| PollTarget {
+                    repo_key,
+                    repo_path,
+                })
+                .collect();
+            (pinned, poll_targets)
+        };
+
+        if let Some(pool) = &mut self.watcher_pool {
+            let errors = pool.reconcile(&active, &pinned);
+            for (path, err) in errors {
+                eprintln!("corallum: failed to watch {}: {err}", path.display());
             }
         }
-        cx.spawn(async move |this, cx| {
-            loop {
-                loop {
-                    match rx.try_recv() {
-                        Ok(event) => {
-                            if this
-                                .update(cx, |shell, cx| shell.handle_watch_event(event, cx))
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
-                    }
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(40))
-                    .await;
-                if this.upgrade().is_none() {
-                    return;
-                }
-            }
-        })
-        .detach();
+        if let Some(poller) = &self.poller {
+            poller.set_targets(inactive_poll);
+        }
     }
 
-    fn handle_watch_event(&mut self, event: WatchEvent, cx: &mut Context<Self>) {
+    fn handle_watch_event(&mut self, event: PoolWatchEvent, cx: &mut Context<Self>) {
         if !self.window_focused {
-            self.pending_watch_scope |= event.scope;
+            *self
+                .pending_watch_scopes
+                .entry(event.repo_key)
+                .or_insert(RefreshScope::NONE) |= event.scope;
             return;
         }
-        if self.manager_open {
-            return;
-        }
-        if let Some(tab) = self.active_tab.and_then(|idx| self.tabs.get(idx)) {
-            tab.repo
-                .update(cx, |repo, cx| repo.refresh(event.scope, cx));
+        let repo_opt = cx
+            .global::<AppState>()
+            .registry
+            .get(&event.repo_key)
+            .and_then(|weak| weak.upgrade());
+        if let Some(repo) = repo_opt {
+            repo.update(cx, |repo, cx| repo.refresh(event.scope, cx));
         }
     }
 
     fn render_header(&mut self, dark: bool, border: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let primary = cx.theme().primary;
         let primary_fg = cx.theme().primary_foreground;
         let muted = cx.theme().muted;
         let muted_fg = cx.theme().muted_foreground;
 
+        let (ws_label, panel_visible) = {
+            let state = AppState::get(cx);
+            let label = state
+                .active_workspace_id
+                .and_then(|id| state.workspaces.get(id))
+                .map(|ws| ws.name.clone())
+                .unwrap_or_else(|| i18n::t(lang, "header.workspace_none").to_string());
+            (label, state.repositories_panel_visible)
+        };
+
         let manager_btn = if self.manager_open {
-            Button::new("header-manager").primary().label("仓库管理")
+            Button::new("header-manager")
+                .primary()
+                .label(i18n::t(lang, "header.manager"))
         } else {
-            Button::new("header-manager").ghost().label("仓库管理")
+            Button::new("header-manager")
+                .ghost()
+                .label(i18n::t(lang, "header.manager"))
         };
 
         h_flex()
@@ -349,18 +490,69 @@ impl MainShell {
                     .font_weight(FontWeight::BOLD)
                     .child("Corallum"),
             )
-            .child(widgets::chip("M1 日常主力", primary, primary_fg))
-            .child(manager_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.show_manager(cx);
-            })))
+            .child(widgets::chip(
+                i18n::t(lang, "app.badge"),
+                primary,
+                primary_fg,
+            ))
+            .child(
+                Button::new("header-ws-switcher")
+                    .outline()
+                    .compact()
+                    .label(format!("WS: {ws_label}"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_workspace_switcher_dialog(window, cx);
+                    })),
+            )
+            .child(
+                if panel_visible {
+                    Button::new("header-repo-panel").outline()
+                } else {
+                    Button::new("header-repo-panel").ghost()
+                }
+                .compact()
+                .label(i18n::t(lang, "header.repositories"))
+                .on_click(cx.listener(|_this, _, _window, cx| {
+                    let state = cx.global_mut::<AppState>();
+                    state.repositories_panel_visible = !state.repositories_panel_visible;
+                    AppState::persist(cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                manager_btn
+                    .compact()
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.show_manager(cx);
+                    })),
+            )
+            .child(
+                Button::new("header-palette")
+                    .ghost()
+                    .compact()
+                    .label(i18n::t(lang, "header.palette"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_command_palette(window, cx);
+                    })),
+            )
             .child(div().flex_1())
+            .child(
+                Button::new("header-settings")
+                    .ghost()
+                    .compact()
+                    .label(i18n::t(lang, "header.settings"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings_dialog(window, cx);
+                    })),
+            )
             .child(
                 Button::new("toggle-theme")
                     .ghost()
+                    .compact()
                     .label(if dark {
-                        "切换到浅色主题"
+                        i18n::t(lang, "header.theme_to_light")
                     } else {
-                        "切换到深色主题"
+                        i18n::t(lang, "header.theme_to_dark")
                     })
                     .on_click(cx.listener(|_this, _, _window, cx| {
                         ui_kit::toggle_theme(cx);
@@ -380,7 +572,8 @@ impl MainShell {
             .child(
                 Button::new("new-window")
                     .outline()
-                    .label("新窗口")
+                    .compact()
+                    .label(i18n::t(lang, "header.new_window"))
                     .on_click(|_, _window, cx| {
                         open_secondary_window(cx);
                     }),
@@ -388,16 +581,17 @@ impl MainShell {
             .child(
                 Button::new("close-window")
                     .outline()
-                    .label("关闭窗口")
+                    .compact()
+                    .label(i18n::t(lang, "header.close_window"))
                     .on_click(|_, window, _cx| {
                         window.remove_window();
                     }),
             )
             .child(widgets::chip(
                 if self.is_primary {
-                    "主窗口"
+                    i18n::t(lang, "header.primary_window")
                 } else {
-                    "副窗口"
+                    i18n::t(lang, "header.secondary_window")
                 },
                 muted,
                 muted_fg,
@@ -406,6 +600,7 @@ impl MainShell {
     }
 
     fn render_tab_bar(&self, border: Hsla, muted_fg: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let can_close = self.tabs.len() > 1;
         let mut bar = h_flex()
             .w_full()
@@ -444,7 +639,7 @@ impl MainShell {
         bar = bar.child(
             Button::new("main-tab-new")
                 .ghost()
-                .label("+ 打开仓库")
+                .label(i18n::t(lang, "header.open_repo"))
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.show_manager(cx);
                 })),
@@ -469,29 +664,141 @@ impl Render for MainShell {
         let fg = theme.foreground;
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
+        let panel_visible = AppState::get(cx).repositories_panel_visible;
 
-        let content: AnyElement = if self.manager_open || self.tabs.is_empty() {
-            self.render_manager(window, cx)
+        let main_content: AnyElement = if self.manager_open || self.tabs.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_manager(window, cx))
+                .into_any_element()
         } else if let Some(tab) = self.active_tab.and_then(|idx| self.tabs.get(idx)) {
             div()
-                .w_full()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
+                .h_full()
                 .child(tab.view.clone())
                 .into_any_element()
         } else {
-            div().into_any_element()
+            div().flex_1().into_any_element()
         };
 
-        v_flex()
+        let mut body = h_flex().w_full().flex_1().min_h_0().min_w_0();
+        if panel_visible {
+            body = body.child(self.render_workspace_panel(window, cx));
+        }
+        body = body.child(main_content);
+
+        let palette_overlay = if self.palette_open {
+            Some(self.render_command_palette(cx))
+        } else {
+            None
+        };
+
+        let header = self.render_header(dark, border, cx);
+        let tab_bar = self.render_tab_bar(border, muted_fg, cx);
+        let cmd_log = self.render_command_log(cx);
+
+        let root = div()
+            .id("corallum-shell-root")
+            .key_context("CorallumShell")
+            .track_focus(&self.focus_handle);
+        attach_shell_actions(root, cx)
+            .relative()
             .size_full()
-            .bg(bg)
-            .text_color(fg)
-            .child(self.render_header(dark, border, cx))
-            .child(self.render_tab_bar(border, muted_fg, cx))
-            .child(content)
-            .child(self.render_command_log(cx))
+            .child(
+                v_flex()
+                    .size_full()
+                    .bg(bg)
+                    .text_color(fg)
+                    .child(header)
+                    .child(tab_bar)
+                    .child(body)
+                    .child(cmd_log),
+            )
+            .when_some(palette_overlay, |root, overlay| root.child(overlay))
     }
+}
+
+fn attach_shell_actions(root: Stateful<Div>, cx: &mut Context<MainShell>) -> Stateful<Div> {
+    root.on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+        this.toggle_command_palette(window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &DismissOverlay, _window, cx| {
+        this.dismiss_command_palette(cx);
+    }))
+    .on_action(cx.listener(|this, _: &PaletteNext, _window, cx| {
+        if this.palette_open {
+            this.palette_move_selection(1, cx);
+        }
+    }))
+    .on_action(cx.listener(|this, _: &PalettePrev, _window, cx| {
+        if this.palette_open {
+            this.palette_move_selection(-1, cx);
+        }
+    }))
+    .on_action(cx.listener(|this, _: &PaletteConfirm, window, cx| {
+        if this.palette_open {
+            this.palette_confirm_selection(window, cx);
+        }
+    }))
+    .on_action(cx.listener(|this, _: &NextTab, _window, cx| {
+        this.cycle_tab(1, cx);
+    }))
+    .on_action(cx.listener(|this, _: &PrevTab, _window, cx| {
+        this.cycle_tab(-1, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab1, _window, cx| {
+        this.activate_tab(0, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab2, _window, cx| {
+        this.activate_tab(1, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab3, _window, cx| {
+        this.activate_tab(2, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab4, _window, cx| {
+        this.activate_tab(3, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab5, _window, cx| {
+        this.activate_tab(4, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab6, _window, cx| {
+        this.activate_tab(5, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab7, _window, cx| {
+        this.activate_tab(6, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab8, _window, cx| {
+        this.activate_tab(7, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ActivateTab9, _window, cx| {
+        this.activate_tab(8, cx);
+    }))
+}
+
+fn register_key_bindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-p", ToggleCommandPalette, Some("CorallumShell")),
+        KeyBinding::new("ctrl-shift-p", ToggleCommandPalette, Some("CorallumShell")),
+        KeyBinding::new("escape", DismissOverlay, Some("CorallumShell")),
+        KeyBinding::new("down", PaletteNext, Some("CorallumShell")),
+        KeyBinding::new("up", PalettePrev, Some("CorallumShell")),
+        KeyBinding::new("enter", PaletteConfirm, Some("CorallumShell")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("CorallumShell")),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, Some("CorallumShell")),
+        KeyBinding::new("alt-1", ActivateTab1, Some("CorallumShell")),
+        KeyBinding::new("alt-2", ActivateTab2, Some("CorallumShell")),
+        KeyBinding::new("alt-3", ActivateTab3, Some("CorallumShell")),
+        KeyBinding::new("alt-4", ActivateTab4, Some("CorallumShell")),
+        KeyBinding::new("alt-5", ActivateTab5, Some("CorallumShell")),
+        KeyBinding::new("alt-6", ActivateTab6, Some("CorallumShell")),
+        KeyBinding::new("alt-7", ActivateTab7, Some("CorallumShell")),
+        KeyBinding::new("alt-8", ActivateTab8, Some("CorallumShell")),
+        KeyBinding::new("alt-9", ActivateTab9, Some("CorallumShell")),
+    ]);
 }
 
 /// Launch the Corallum desktop application on the current thread.
@@ -500,6 +807,7 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             ui_kit::init(cx);
+            register_key_bindings(cx);
             AppState::init(cx, platform);
             open_main_window(cx, initial_repo);
         });
@@ -507,7 +815,7 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
 
 /// Open the primary Corallum window.
 pub fn open_main_window(cx: &mut App, initial_repo: Option<PathBuf>) {
-    let options = window_options(cx, "Corallum", 1340.0, 860.0);
+    let options = window_options(cx, "Corallum", 1420.0, 880.0);
     gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MainShell::new(window, initial_repo.clone(), true, cx))
     })
@@ -516,9 +824,14 @@ pub fn open_main_window(cx: &mut App, initial_repo: Option<PathBuf>) {
 
 /// Open an independent secondary Corallum window.
 pub fn open_secondary_window(cx: &mut App) {
+    open_secondary_window_for(cx, None);
+}
+
+/// Open an independent secondary Corallum window focused on `initial_repo`.
+pub fn open_secondary_window_for(cx: &mut App, initial_repo: Option<PathBuf>) {
     let options = window_options(cx, "Corallum — 新窗口", 1180.0, 780.0);
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| MainShell::new(window, None, false, cx))
+        cx.new(|cx| MainShell::new(window, initial_repo.clone(), false, cx))
     })
     .detach_and_log_err(cx);
 }

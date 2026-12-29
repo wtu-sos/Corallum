@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// Current schema version written to `state.json`.
 pub const STATE_SCHEMA_VERSION: u32 = 1;
@@ -17,6 +18,10 @@ pub const MAX_COMMIT_MESSAGE_HISTORY: usize = 20;
 
 fn default_schema_version() -> u32 {
     STATE_SCHEMA_VERSION
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// One repository in the Recent Repositories list.
@@ -71,6 +76,12 @@ pub struct AppPersistedState {
     /// Last active repository.
     #[serde(default)]
     pub last_active_repo: Option<PathBuf>,
+    /// Active named workspace ID, if any.
+    #[serde(default)]
+    pub active_workspace_id: Option<Uuid>,
+    /// Whether the left Workspace Repositories panel is expanded.
+    #[serde(default = "default_true")]
+    pub repositories_panel_visible: bool,
 }
 
 impl Default for AppPersistedState {
@@ -82,6 +93,8 @@ impl Default for AppPersistedState {
             open_tabs: Vec::new(),
             theme_mode: None,
             last_active_repo: None,
+            active_workspace_id: None,
+            repositories_panel_visible: true,
         }
     }
 }
@@ -310,6 +323,16 @@ impl RecentReposStore {
     /// Persist the last active repository path.
     pub fn set_last_active_repo(&mut self, path: Option<PathBuf>) {
         self.state.last_active_repo = path;
+    }
+
+    /// Persist the active named workspace ID.
+    pub fn set_active_workspace_id(&mut self, id: Option<Uuid>) {
+        self.state.active_workspace_id = id;
+    }
+
+    /// Persist whether the left Repositories panel is visible.
+    pub fn set_repositories_panel_visible(&mut self, visible: bool) {
+        self.state.repositories_panel_visible = visible;
     }
 
     /// Atomically write `state.json` (temp file + rename in the same folder).
