@@ -12,6 +12,7 @@ chrono.workspace = true
 uuid.workspace = true
 corallum-core.workspace = true
 corallum-platform.workspace = true
+corallum-plugin.workspace = true
 corallum-workspace.workspace = true
 
 [lints]

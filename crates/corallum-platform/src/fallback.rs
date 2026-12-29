@@ -220,4 +220,20 @@ impl PlatformServices for FallbackPlatformServices {
         })?;
         Ok(status.code())
     }
+
+    fn explorer_context_menu_installed(&self) -> bool {
+        false
+    }
+
+    fn install_explorer_context_menu(&self, _exe_path: &Path) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable(
+            "Windows Explorer integration is only available on Windows".to_string(),
+        ))
+    }
+
+    fn uninstall_explorer_context_menu(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::Unavailable(
+            "Windows Explorer integration is only available on Windows".to_string(),
+        ))
+    }
 }

@@ -5,9 +5,10 @@ TBD - created by archiving change m0-foundation-spike. Update Purpose after arch
 ## Requirements
 ### Requirement: Runnable Windows 11 GPUI and gpui-component desktop shell
 `corallum-app` and `corallum-ui` SHALL build and launch on Windows 11 using `gpui` (DirectX 11 backend) and `gpui-component`, rendering a resizable desktop workbench with:
-- A top header/tab bar (Workspace switcher, Repositories panel toggle, Repository Manager entry, Command Palette `Ctrl+P` trigger, Settings/i18n entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window);
+- A top header/tab bar (Workspace switcher, Repositories panel toggle, Workspace Dashboard & Cross-Repo Search entries, Repository Manager entry, Command Palette `Ctrl+P` trigger, Settings/i18n/Plugins/Updates/Explorer-integration entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window);
+- An optional dismissible non-intrusive update-available banner when `UpdateChecker` detects a newer release;
 - An optional collapsible left Workspace Repositories panel with live status badges;
-- A resizable three-pane `RepoView` (left Branches/Tags/Stashes/Submodules/Remotes sidebar, center Commit Graph with filter bar / Working Tree Changes / Reflog switcher + in-progress operation banner, right Commit Details / Diff Inspector with Hunk & Line staging / File History / Blame / File Tree views);
+- A resizable three-pane `RepoView` (left Branches/Tags/Stashes/Submodules/Remotes sidebar, center Commit Graph with filter bar / Working Tree Changes / Reflog / Statistics / Interactive Rebase / Built-in 3-Way Merge views + in-progress Operation & Bisect banner, right Commit Details with Signature badge / Diff Inspector with Hunk & Line staging / File History / Blame / File Tree views);
 - A modal Command Palette overlay and global keyboard shortcuts;
 - A collapsible bottom Command Log drawer.
 
@@ -45,9 +46,15 @@ The shell SHALL include a collapsible bottom Command Log drawer that subscribes 
 - **THEN** the bottom Command Log drawer SHALL record each `CommandRecord` in reverse chronological order, allow filtering to failed commands only, and allow copying a command line to the clipboard
 
 ### Requirement: Headless CLI pre-dispatch hook for future Git editor IPC
-`corallum-app` SHALL inspect CLI arguments before initializing GPUI so that invoking `corallum.exe --git-editor-ipc ...` handles the helper mode directly and exits without creating a GUI window.
+`corallum-app` SHALL inspect CLI arguments before initializing GPUI so that invoking `corallum.exe --git-editor-ipc ...` handles the headless IPC helper mode directly and exits without creating a GUI window:
+- When invoked with valid `--git-editor-ipc <endpoint> --token <token> --kind <sequence|commit-msg> <file_path>`, it SHALL connect to the main Corallum process's local loopback IPC server, send the request, wait for `OK` or `ABORT`, and exit with code `0` (on `OK`) or `1` (on `ABORT` / error).
+- When invoked with missing or invalid IPC arguments (e.g. bare `corallum.exe --git-editor-ipc`), it SHALL bypass GPUI initialization, print a clear usage/error message to stderr, and exit immediately with a non-zero exit code.
 
-#### Scenario: Invoking reserved IPC flag exits without starting GPUI
-- **WHEN** `corallum.exe --git-editor-ipc` is executed from a terminal
-- **THEN** the process SHALL bypass GPUI initialization, print a clear stub status message to stderr, and exit immediately with a non-zero exit code indicating M3 IPC is not yet enabled
+#### Scenario: Invoking --git-editor-ipc with valid endpoint relays file path and exits with host decision
+- **WHEN** `corallum.exe --git-editor-ipc 127.0.0.1:<port> --token <token> --kind sequence <todo_file>` is executed against a running IPC server
+- **THEN** the process SHALL bypass GPUI initialization, transmit the authenticated request, and exit with code `0` on `OK` or `1` on `ABORT`
+
+#### Scenario: Invoking --git-editor-ipc without required arguments exits non-zero without starting GPUI
+- **WHEN** `corallum.exe --git-editor-ipc` is executed with missing arguments
+- **THEN** the process SHALL bypass GPUI initialization, print a clear error message to stderr, and exit immediately with a non-zero exit code
 

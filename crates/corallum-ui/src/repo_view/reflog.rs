@@ -1,6 +1,7 @@
 //! Reflog browsing and recovery view inside `RepoView`.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -185,10 +186,10 @@ impl RepoView {
             .child(header)
             .child(
                 div()
-                    .id(ElementId::from(format!("reflog-scroll:{}", self.id)))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!("reflog-scroll:{}", self.id)))
                     .child(list),
             )
             .into_any_element()

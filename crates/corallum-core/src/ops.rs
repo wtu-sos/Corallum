@@ -185,10 +185,7 @@ fn resolve_within_workdir(work_dir: &Path, relative: &str) -> Result<PathBuf, Op
 /// Create a commit whose message is piped via stdin (`git commit -F -`).
 /// Returns the new `HEAD` commit OID.
 pub fn commit(runner: &CliRunner, repo_path: &Path, message: &str) -> Result<String, OpsError> {
-    runner.run(
-        CliRequest::write(repo_path.to_path_buf(), ["commit", "-F", "-"]).with_stdin_text(message),
-    )?;
-    head_oid(runner, repo_path)
+    commit_with_options(runner, repo_path, message, false, false)
 }
 
 /// Amend `HEAD` using a message piped via stdin. Returns the new `HEAD` OID.
@@ -197,11 +194,107 @@ pub fn commit_amend(
     repo_path: &Path,
     message: &str,
 ) -> Result<String, OpsError> {
-    runner.run(
-        CliRequest::write(repo_path.to_path_buf(), ["commit", "--amend", "-F", "-"])
-            .with_stdin_text(message),
-    )?;
+    commit_with_options(runner, repo_path, message, true, false)
+}
+
+/// Create or amend a commit with optional GPG/SSH signing (`-S`).
+pub fn commit_with_options(
+    runner: &CliRunner,
+    repo_path: &Path,
+    message: &str,
+    amend: bool,
+    sign: bool,
+) -> Result<String, OpsError> {
+    let mut args = vec!["commit".to_string()];
+    if amend {
+        args.push("--amend".to_string());
+    }
+    if sign {
+        args.push("-S".to_string());
+    }
+    args.push("-F".to_string());
+    args.push("-".to_string());
+    runner.run(CliRequest::write(repo_path.to_path_buf(), args).with_stdin_text(message))?;
     head_oid(runner, repo_path)
+}
+
+/// Signature verification status reported by Git (`%G?`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureStatus {
+    /// Valid signature (`G`).
+    Good,
+    /// Invalid signature (`B`).
+    Bad,
+    /// Good signature with unknown validity / untrusted (`U`).
+    Untrusted,
+    /// Expired signature or key (`X` / `Y`).
+    Expired,
+    /// Cannot verify / missing key (`E` / `R`).
+    Unknown,
+    /// Unsigned commit (`N`).
+    None,
+}
+
+impl SignatureStatus {
+    /// Short badge label for commit details.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Good => "已签名 ✓",
+            Self::Untrusted => "签名未受信任",
+            Self::Bad => "签名无效 ✕",
+            Self::Expired => "签名已过期",
+            Self::Unknown => "无法验证签名",
+            Self::None => "未签名",
+        }
+    }
+}
+
+/// Parsed signature metadata for a commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSignature {
+    pub status: SignatureStatus,
+    pub signer: String,
+    pub key: String,
+}
+
+/// Inspect GPG/SSH signature status of `commit_oid`.
+pub fn commit_signature(
+    runner: &CliRunner,
+    repo_path: &Path,
+    commit_oid: &str,
+) -> Result<CommitSignature, CliError> {
+    let output = runner.run(CliRequest::read(
+        repo_path.to_path_buf(),
+        ["show", "-s", "--format=%G?\x1f%GS\x1f%GK", commit_oid],
+    ))?;
+    Ok(parse_commit_signature(&output.stdout))
+}
+
+/// Parse `git show -s --format=%G?%x1f%GS%x1f%GK` output.
+pub fn parse_commit_signature(raw: &str) -> CommitSignature {
+    let line = raw
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r');
+    let mut parts = line.splitn(3, '\x1f');
+    let code = parts.next().unwrap_or("N").trim();
+    let signer = parts.next().unwrap_or_default().trim().to_string();
+    let key = parts.next().unwrap_or_default().trim().to_string();
+    let status = match code {
+        "G" => SignatureStatus::Good,
+        "B" => SignatureStatus::Bad,
+        "U" => SignatureStatus::Untrusted,
+        "X" | "Y" => SignatureStatus::Expired,
+        "E" | "R" => SignatureStatus::Unknown,
+        _ => SignatureStatus::None,
+    };
+    CommitSignature {
+        status,
+        signer,
+        key,
+    }
 }
 
 fn head_oid(runner: &CliRunner, repo_path: &Path) -> Result<String, OpsError> {

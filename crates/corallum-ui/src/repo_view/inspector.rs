@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,7 +18,6 @@ use corallum_core::patch_io;
 use super::{DiffSelection, InspectorMode, RepoView, format_timestamp};
 use crate::app_state::AppState;
 use crate::dialogs;
-use crate::i18n;
 use crate::widgets;
 
 fn status_label(status: FileDiffStatus) -> &'static str {
@@ -35,65 +35,46 @@ fn status_label(status: FileDiffStatus) -> &'static str {
 
 impl RepoView {
     pub(super) fn render_inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
         let fg = theme.foreground;
 
+        let primary = theme.primary;
+        let muted_fg = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
         let title = match &self.selected_commit {
-            Some(oid) => format!("· {}", &oid[..oid.len().min(7)]),
+            Some(oid) => oid[..oid.len().min(7)].to_string(),
             None => String::new(),
         };
         let tab_btn =
             |id: &'static str, mode: InspectorMode, label: &'static str, cx: &mut Context<Self>| {
-                let active = self.inspector_mode == mode;
-                let btn = if active {
-                    Button::new(format!("{id}:{}", self.id)).primary()
-                } else {
-                    Button::new(format!("{id}:{}", self.id)).ghost()
-                };
-                btn.compact()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.inspector_mode = mode;
-                        if mode == InspectorMode::Tree
-                            && let Some(oid) = this.selected_commit.clone()
-                        {
-                            this.load_tree_dir(oid, String::new(), cx);
-                        }
-                        cx.notify();
-                    }))
+                widgets::underline_tab(
+                    format!("{id}:{}", self.id),
+                    label,
+                    self.inspector_mode == mode,
+                    primary,
+                    fg,
+                    muted_fg,
+                )
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.inspector_mode = mode;
+                    if mode == InspectorMode::Tree
+                        && let Some(oid) = this.selected_commit.clone()
+                    {
+                        this.load_tree_dir(oid, String::new(), cx);
+                    }
+                    cx.notify();
+                }))
             };
-        let details_btn = tab_btn(
-            "insp-details",
-            InspectorMode::Details,
-            i18n::t(lang, "inspector.details"),
-            cx,
-        );
-        let history_btn = tab_btn(
-            "insp-history",
-            InspectorMode::FileHistory,
-            i18n::t(lang, "inspector.history"),
-            cx,
-        );
-        let blame_btn = tab_btn(
-            "insp-blame",
-            InspectorMode::Blame,
-            i18n::t(lang, "inspector.blame"),
-            cx,
-        );
-        let tree_btn = tab_btn(
-            "insp-tree",
-            InspectorMode::Tree,
-            i18n::t(lang, "inspector.tree"),
-            cx,
-        );
+        let details_btn = tab_btn("insp-details", InspectorMode::Details, "详情", cx);
+        let history_btn = tab_btn("insp-history", InspectorMode::FileHistory, "历史", cx);
+        let blame_btn = tab_btn("insp-blame", InspectorMode::Blame, "Blame", cx);
+        let tree_btn = tab_btn("insp-tree", InspectorMode::Tree, "文件树", cx);
 
         let header = h_flex()
             .w_full()
             .px_2()
-            .py_1()
             .gap_1()
             .items_center()
             .border_b_1()
@@ -104,7 +85,14 @@ impl RepoView {
             .child(tree_btn)
             .child(div().flex_1())
             .when(!title.is_empty(), |row| {
-                row.child(widgets::section_title(title, fg))
+                row.child(
+                    div()
+                        .pr_1()
+                        .font_family(mono)
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(title),
+                )
             });
 
         let body: AnyElement = match self.inspector_mode {
@@ -113,12 +101,12 @@ impl RepoView {
                 .min_h_0()
                 .child(
                     div()
-                        .id(ElementId::from(format!("inspector-meta:{}", self.id)))
                         .w_full()
-                        .max_h(px(280.))
-                        .overflow_y_scroll()
+                        .max_h(px(220.))
                         .border_b_1()
                         .border_color(border)
+                        .overflow_y_scrollbar()
+                        .id(ElementId::from(format!("inspector-meta:{}", self.id)))
                         .child(self.render_commit_summary(cx)),
                 )
                 .child(self.render_diff_toolbar(cx))
@@ -148,7 +136,7 @@ impl RepoView {
         let primary = theme.primary;
         let mono = theme.mono_font_family.clone();
 
-        let mut col = v_flex().gap_2().p_3().w_full();
+        let mut col = v_flex().gap_1p5().px_3().py_2().w_full();
 
         if self.detail_loading {
             return col
@@ -179,12 +167,16 @@ impl RepoView {
                 .child(detail.summary.clone()),
         );
         let trimmed = detail.message.trim();
-        if trimmed.lines().count() > 1 {
+        let body_after_summary = trimmed
+            .split_once('\n')
+            .map(|(_, rest)| rest.trim())
+            .unwrap_or("");
+        if !body_after_summary.is_empty() {
             col = col.child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(muted_fg)
-                    .child(trimmed.to_string()),
+                    .child(body_after_summary.to_string()),
             );
         }
         col = col
@@ -231,14 +223,54 @@ impl RepoView {
         let oid_hard = detail.id.clone();
         let short_hard = detail.short_id.clone();
         let oid_patch = detail.id.clone();
+        let oid_irb = detail.id.clone();
+        let oid_bisect = detail.id.clone();
         let git_dir_cp = self.repo.read(cx).git_dir.clone();
         let git_dir_rev = git_dir_cp.clone();
+
+        if let Some(sig) = &self.commit_signature
+            && sig.status != corallum_core::ops::SignatureStatus::None
+        {
+            let sig_color = match sig.status {
+                corallum_core::ops::SignatureStatus::Good => cx.theme().success,
+                corallum_core::ops::SignatureStatus::Bad => cx.theme().danger,
+                _ => cx.theme().warning,
+            };
+            col = col.child(widgets::chip(
+                format!("{} {}", sig.status.label(), sig.signer),
+                sig_color.opacity(0.22),
+                sig_color,
+            ));
+        }
 
         col = col.child(
             h_flex()
                 .w_full()
                 .gap_1()
                 .flex_wrap()
+                .child(
+                    Button::new(format!("commit-irb:{}", self.id))
+                        .outline()
+                        .compact()
+                        .label("交互式 Rebase")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_interactive_rebase(oid_irb.clone(), window, cx);
+                        })),
+                )
+                .child(
+                    Button::new(format!("commit-bisect:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("Bisect 起点")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let good = oid_bisect.clone();
+                            this.run_simple_op("启动 Bisect", cx, move |runner, root| {
+                                corallum_core::bisect::bisect_start(&runner, &root, "HEAD", &good)
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                        })),
+                )
                 .child(
                     Button::new(format!("commit-cp:{}", self.id))
                         .outline()
@@ -470,9 +502,9 @@ impl RepoView {
         };
 
         let mode_label = if self.diff_mode == DiffMode::Split {
-            "切换为 Unified"
+            "Unified"
         } else {
-            "切换为 Split"
+            "Split"
         };
         let mut bar = h_flex()
             .w_full()
@@ -650,10 +682,10 @@ impl RepoView {
                 .map(|diff| diff.raw_patch.clone())
                 .unwrap_or_default();
             return div()
-                .id(ElementId::from(format!("raw-patch:{}", self.id)))
                 .size_full()
-                .overflow_y_scroll()
                 .p_3()
+                .overflow_y_scrollbar()
+                .id(ElementId::from(format!("raw-patch:{}", self.id)))
                 .child(
                     v_flex()
                         .gap_2()

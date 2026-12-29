@@ -1,0 +1,14 @@
+PackageIdentifier: Corallum.Corallum
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Corallum Contributors
+PackageName: Corallum
+License: Apache-2.0
+ShortDescription: Fast, Windows-first Git desktop client built with Rust and GPUI.
+Tags:
+  - git
+  - version-control
+  - developer-tools
+  - rust
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

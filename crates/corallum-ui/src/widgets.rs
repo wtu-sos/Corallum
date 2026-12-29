@@ -8,13 +8,44 @@ use gpui_kit::*;
 pub fn chip(label: impl Into<String>, bg: Hsla, fg: Hsla) -> AnyElement {
     div()
         .px_2()
-        .py_1()
+        .py_0p5()
         .rounded_md()
         .bg(bg)
         .text_color(fg)
         .text_xs()
         .child(label.into())
         .into_any_element()
+}
+
+/// Calm, sleek underline tab item (avoids heavy solid pill clutter).
+pub fn underline_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    active: bool,
+    primary: Hsla,
+    fg: Hsla,
+    muted_fg: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2p5()
+        .py_1p5()
+        .cursor_pointer()
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active { fg } else { muted_fg })
+        .border_b_2()
+        .border_color(if active {
+            primary
+        } else {
+            Hsla::transparent_black()
+        })
+        .hover(move |s| s.text_color(fg))
+        .child(label.into())
 }
 
 /// Section / panel title.

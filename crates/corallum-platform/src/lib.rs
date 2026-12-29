@@ -13,9 +13,18 @@ mod windows;
 #[cfg(windows)]
 pub use windows::WindowsPlatformServices;
 
-#[cfg(not(windows))]
+pub mod linux;
+pub mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::MacOsPlatformServices;
+
+#[cfg(target_os = "linux")]
+pub use linux::LinuxPlatformServices;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod fallback;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use fallback::FallbackPlatformServices;
 
 /// A terminal emulator executable discovered on this machine.
@@ -25,6 +34,60 @@ pub struct TerminalProgram {
     pub name: String,
     /// Absolute path or executable name of the terminal program.
     pub program: PathBuf,
+}
+
+/// A verified Python interpreter executable discovered on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonInterpreter {
+    /// Executable name or path (e.g. `py`, `python`, `python3`).
+    pub program: PathBuf,
+    /// Extra prefix arguments required before the script path (e.g. `["-3"]` for `py`).
+    pub prefix_args: Vec<String>,
+    /// Reported version line (e.g. `"Python 3.11.9"`).
+    pub version: String,
+}
+
+/// Probe candidate `(program, prefix_args)` pairs by actually executing
+/// `--version` windowlessly and accepting only exit code `0` with `"Python"`
+/// in stdout/stderr (skipping Windows Microsoft Store placeholder stubs).
+pub fn probe_python_candidates(
+    platform: &(impl PlatformServices + ?Sized),
+    candidates: &[(&str, &[&str])],
+) -> Option<PythonInterpreter> {
+    use std::process::Stdio;
+    for &(program, prefix) in candidates {
+        let mut command = Command::new(program);
+        command
+            .args(prefix)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform.configure_background_command(&mut command);
+        let Ok(output) = command.output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let version = stdout
+            .lines()
+            .chain(stderr.lines())
+            .map(str::trim)
+            .find(|line| line.to_ascii_lowercase().contains("python"))
+            .unwrap_or("")
+            .to_string();
+        if !version.is_empty() {
+            return Some(PythonInterpreter {
+                program: PathBuf::from(program),
+                prefix_args: prefix.iter().map(|s| (*s).to_string()).collect(),
+                version,
+            });
+        }
+    }
+    None
 }
 
 /// Kind of external developer tool discovered on this machine.
@@ -155,6 +218,89 @@ pub trait PlatformServices: Send + Sync {
         args: &[String],
         cwd: Option<&Path>,
     ) -> Result<Option<i32>, PlatformError>;
+
+    /// Whether the zero-elevation Explorer context menu is registered.
+    fn explorer_context_menu_installed(&self) -> bool;
+
+    /// Register "Open with Corallum" under HKCU Explorer context menus (zero elevation).
+    fn install_explorer_context_menu(&self, exe_path: &Path) -> Result<(), PlatformError>;
+
+    /// Remove Corallum's HKCU Explorer context menu entries.
+    fn uninstall_explorer_context_menu(&self) -> Result<(), PlatformError>;
+
+    /// Detect a working Python interpreter (skipping OS placeholder stubs such
+    /// as Windows' Microsoft Store `python3.exe` alias).
+    fn detect_python(&self) -> Option<PythonInterpreter>
+    where
+        Self: Sized,
+    {
+        #[cfg(windows)]
+        const CANDIDATES: &[(&str, &[&str])] =
+            &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
+        #[cfg(not(windows))]
+        const CANDIDATES: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
+        probe_python_candidates(self, CANDIDATES)
+    }
+}
+
+/// Convenience helper invoking platform Python detection through a trait object.
+pub fn detect_python_for(platform: &dyn PlatformServices) -> Option<PythonInterpreter> {
+    struct DynPlatform<'a>(&'a dyn PlatformServices);
+    impl PlatformServices for DynPlatform<'_> {
+        fn config_dir(&self) -> PathBuf {
+            self.0.config_dir()
+        }
+        fn cache_dir(&self) -> PathBuf {
+            self.0.cache_dir()
+        }
+        fn normalize_repo_path(&self, path: &Path) -> PathBuf {
+            self.0.normalize_repo_path(path)
+        }
+        fn repo_path_key(&self, path: &Path) -> String {
+            self.0.repo_path_key(path)
+        }
+        fn configure_background_command(&self, cmd: &mut Command) {
+            self.0.configure_background_command(cmd);
+        }
+        fn reveal_in_file_manager(&self, path: &Path) -> Result<(), PlatformError> {
+            self.0.reveal_in_file_manager(path)
+        }
+        fn detect_terminal(&self) -> Option<TerminalProgram> {
+            self.0.detect_terminal()
+        }
+        fn open_in_terminal(&self, dir: &Path) -> Result<(), PlatformError> {
+            self.0.open_in_terminal(dir)
+        }
+        fn detect_external_tools(&self) -> Vec<ExternalToolPreset> {
+            self.0.detect_external_tools()
+        }
+        fn launch_external_detached(
+            &self,
+            p: &Path,
+            a: &[String],
+            c: Option<&Path>,
+        ) -> Result<(), PlatformError> {
+            self.0.launch_external_detached(p, a, c)
+        }
+        fn run_external_wait(
+            &self,
+            p: &Path,
+            a: &[String],
+            c: Option<&Path>,
+        ) -> Result<Option<i32>, PlatformError> {
+            self.0.run_external_wait(p, a, c)
+        }
+        fn explorer_context_menu_installed(&self) -> bool {
+            self.0.explorer_context_menu_installed()
+        }
+        fn install_explorer_context_menu(&self, exe: &Path) -> Result<(), PlatformError> {
+            self.0.install_explorer_context_menu(exe)
+        }
+        fn uninstall_explorer_context_menu(&self) -> Result<(), PlatformError> {
+            self.0.uninstall_explorer_context_menu()
+        }
+    }
+    DynPlatform(platform).detect_python()
 }
 
 /// Create the platform implementation for the current operating system.
@@ -163,7 +309,15 @@ pub fn default_platform() -> Arc<dyn PlatformServices> {
     {
         Arc::new(WindowsPlatformServices::default())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(MacOsPlatformServices::default())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(LinuxPlatformServices::default())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Arc::new(FallbackPlatformServices::default())
     }
@@ -302,5 +456,27 @@ mod tests {
         assert_eq!(expanded[3], r"D:\my repo\ours.txt");
         assert_eq!(expanded[4], r"D:\my repo\base 文件.txt");
         assert_eq!(expanded[5], r"D:\my repo\merged.txt");
+    }
+
+    #[test]
+    fn probe_python_skips_failing_stub_and_detects_real_python() {
+        let platform = default_platform();
+        // Leading nonexistent executable simulates a broken stub.
+        let found = probe_python_candidates(
+            &*platform,
+            &[
+                ("corallum-no-such-python-stub", &[]),
+                ("py", &["-3"]),
+                ("python", &[]),
+                ("python3", &[]),
+            ],
+        );
+        if let Some(py) = found {
+            assert!(
+                py.version.to_ascii_lowercase().contains("python"),
+                "unexpected version line: {}",
+                py.version
+            );
+        }
     }
 }

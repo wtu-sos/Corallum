@@ -4,6 +4,7 @@ members = [
     "crates/corallum-platform",
     "crates/corallum-core",
     "crates/corallum-workspace",
+    "crates/corallum-plugin",
     "crates/corallum-ui",
     "crates/corallum-app",
 ]
@@ -18,6 +19,7 @@ rust-version = "1.100"
 corallum-platform = { path = "crates/corallum-platform" }
 corallum-core = { path = "crates/corallum-core" }
 corallum-workspace = { path = "crates/corallum-workspace" }
+corallum-plugin = { path = "crates/corallum-plugin" }
 corallum-ui = { path = "crates/corallum-ui" }
 
 serde = { version = "1", features = ["derive"] }
@@ -30,7 +32,11 @@ directories = "6"
 # `parallel` is required so `gix::ThreadSafeRepository` is `Send + Sync`.
 gix = { version = "0.91", default-features = false, features = ["sha1", "parallel"] }
 notify = "9"
+semver = "1"
+similar = "2"
 tempfile = "3"
+wasmi = "2.0"
+windows-registry = "0.6"
 
 # GPUI Kit 1.2.0 pins gpui =0.3.0, gpui-base 1.2.0 and gpui-component 1.2.0.
 # `syntect` provides pure-Rust syntax highlighting for the diff viewer.

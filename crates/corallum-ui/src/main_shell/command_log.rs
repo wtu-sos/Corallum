@@ -1,6 +1,7 @@
 //! Collapsible bottom Command Log drawer showing `CliRunner` audit records.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,13 +25,13 @@ impl MainShell {
         let warning = theme.warning;
         let mono = theme.mono_font_family.clone();
 
-        let records: Vec<CommandRecord> = AppState::runner(cx).records();
-        let total = records.len();
         let errors_only = self.log_errors_only;
-        let filtered: Vec<&CommandRecord> = records
-            .iter()
-            .filter(|record| !errors_only || record.exit_code != Some(0) || record.cancelled)
-            .collect();
+        let (total, recent): (usize, Vec<CommandRecord>) = if self.log_expanded {
+            AppState::runner(cx).recent_records(50, errors_only)
+        } else {
+            (AppState::runner(cx).record_count(), Vec::new())
+        };
+        self.last_log_count = total;
 
         let mut header = h_flex()
             .w_full()
@@ -76,8 +77,9 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label("清空")
-                    .on_click(cx.listener(|_this, _, _window, cx| {
+                    .on_click(cx.listener(|this, _, _window, cx| {
                         AppState::runner(cx).clear_records();
+                        this.last_log_count = 0;
                         cx.notify();
                     })),
             );
@@ -91,24 +93,24 @@ impl MainShell {
 
         if self.log_expanded {
             let mut list = v_flex().gap_1().px_3().py_2();
-            if filtered.is_empty() {
+            if recent.is_empty() {
                 list = list.child(div().text_xs().text_color(muted_fg).child(if total == 0 {
                     "暂无命令记录。打开仓库或执行 Git 操作后，命令会记录在这里。"
                 } else {
                     "没有失败的命令。"
                 }));
             }
-            for record in filtered.iter().rev().take(50) {
+            for record in &recent {
                 list = list.child(render_record_row(
                     record, &mono, muted, muted_fg, primary, primary_fg, success, danger,
                 ));
             }
             container = container.child(
                 div()
-                    .id("command-log-scroll")
                     .w_full()
                     .max_h(px(210.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("command-log-scroll")
                     .child(list),
             );
         }

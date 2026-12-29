@@ -7,14 +7,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use corallum_core::cli::CliRunner;
 use corallum_core::gix_repo::{DEFAULT_GIX_CACHE_CAPACITY, GixHandleCache};
 use corallum_platform::{ExternalToolPreset, PlatformServices};
+use corallum_plugin::PluginHost;
 use corallum_workspace::{
-    AppLanguage, ConfigStore, RecentReposStore, RefreshScope, RepoBadgeSummary, WorkspaceStore,
+    AppLanguage, AvailableUpdate, ConfigStore, RecentReposStore, RefreshScope, RepoBadgeSummary,
+    WorkspaceStore,
 };
 use gpui_kit::{App, AppContext as _, Entity, Global, WeakEntity};
 use uuid::Uuid;
@@ -45,6 +47,14 @@ pub struct AppState {
     pub active_workspace_id: Option<Uuid>,
     /// Whether the left Workspace Repositories panel is visible.
     pub repositories_panel_visible: bool,
+    /// Shared dual-runtime plugin host (`process` + `wasmi`).
+    pub plugin_host: Arc<Mutex<PluginHost>>,
+    /// Latest available release detected by `UpdateChecker`, if any.
+    pub available_update: Option<AvailableUpdate>,
+    /// Whether the user dismissed the current session's update banner.
+    pub update_banner_dismissed: bool,
+    /// Status message from the last manual update check.
+    pub update_status_msg: Option<String>,
 }
 
 impl Global for AppState {}
@@ -67,6 +77,12 @@ impl AppState {
             .filter(|id| workspaces.get(*id).is_some())
             .or_else(|| workspaces.list().first().map(|ws| ws.id));
         let repositories_panel_visible = recent.state().repositories_panel_visible;
+        let plugins_dir = config_dir.join("plugins");
+        let disabled_plugins = config.config().disabled_plugins.clone();
+        let plugin_host = Arc::new(Mutex::new(PluginHost::discover(
+            plugins_dir,
+            &disabled_plugins,
+        )));
 
         cx.set_global(Self {
             platform,
@@ -80,6 +96,10 @@ impl AppState {
             registry: HashMap::new(),
             active_workspace_id,
             repositories_panel_visible,
+            plugin_host,
+            available_update: None,
+            update_banner_dismissed: false,
+            update_status_msg: None,
         });
     }
 
@@ -106,6 +126,11 @@ impl AppState {
     /// Clone the shared bounded `gix` handle cache.
     pub fn gix_cache(cx: &App) -> Arc<GixHandleCache> {
         Arc::clone(&cx.global::<Self>().gix_cache)
+    }
+
+    /// Clone the shared plugin host handle.
+    pub fn plugin_host(cx: &App) -> Arc<Mutex<PluginHost>> {
+        Arc::clone(&cx.global::<Self>().plugin_host)
     }
 
     /// Resolve the configured external diff tool `(program, arg_template)`.

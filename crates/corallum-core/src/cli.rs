@@ -58,6 +58,9 @@ pub struct CliRequest {
     /// does not exist yet (e.g. `git clone <url> <repo_path>`) or is not a git
     /// repository yet (e.g. `git init`).
     pub working_dir: Option<PathBuf>,
+    /// Extra environment variables injected into the child process (used e.g.
+    /// for `GIT_SEQUENCE_EDITOR` and `GIT_EDITOR` during interactive rebase).
+    pub env_vars: Vec<(String, String)>,
 }
 
 impl CliRequest {
@@ -73,6 +76,7 @@ impl CliRequest {
             mode: CommandMode::Read,
             stdin_data: None,
             working_dir: None,
+            env_vars: Vec::new(),
         }
     }
 
@@ -88,6 +92,7 @@ impl CliRequest {
             mode: CommandMode::Write,
             stdin_data: None,
             working_dir: None,
+            env_vars: Vec::new(),
         }
     }
 
@@ -107,6 +112,12 @@ impl CliRequest {
     /// repository target does not exist yet, such as `git clone`).
     pub fn with_working_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.working_dir = Some(dir.into());
+        self
+    }
+
+    /// Attach an extra environment variable passed to the child `git` process.
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env_vars.push((key.into(), value.into()));
         self
     }
 }
@@ -322,6 +333,36 @@ impl CliRunner {
     pub fn with_log_capacity(mut self, capacity: usize) -> Self {
         self.log_capacity = capacity;
         self
+    }
+
+    /// Return the number of buffered command records without cloning.
+    pub fn record_count(&self) -> usize {
+        self.records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// Return `(total_buffered_count, recent_matching_records)` where
+    /// `recent_matching_records` contains up to `limit` newest entries (newest
+    /// first) matching the `errors_only` filter.
+    pub fn recent_records(&self, limit: usize, errors_only: bool) -> (usize, Vec<CommandRecord>) {
+        let guard = self
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let total = guard.len();
+        if limit == 0 {
+            return (total, Vec::new());
+        }
+        let recent = guard
+            .iter()
+            .rev()
+            .filter(|record| !errors_only || record.exit_code != Some(0) || record.cancelled)
+            .take(limit)
+            .cloned()
+            .collect();
+        (total, recent)
     }
 
     /// Return a snapshot of the buffered command records, oldest first.
@@ -542,7 +583,7 @@ impl CliRunner {
 
     fn execute(
         &self,
-        request: CliRequest,
+        mut request: CliRequest,
         token: Option<&CancellationToken>,
         progress: Option<Arc<dyn Fn(GitProgress) + Send + Sync + 'static>>,
     ) -> Result<CliOutput, CliError> {
@@ -568,6 +609,9 @@ impl CliRunner {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (key, value) in &request.env_vars {
+            command.env(key, value);
+        }
         self.platform.configure_background_command(&mut command);
 
         let mut child = match command.spawn() {
@@ -594,7 +638,7 @@ impl CliRunner {
 
         // Feed optional stdin payload on a helper thread so a large payload
         // can never deadlock against pipe buffers.
-        let stdin_handle = match (request.stdin_data.clone(), child.stdin.take()) {
+        let stdin_handle = match (request.stdin_data.take(), child.stdin.take()) {
             (Some(data), Some(mut pipe)) => Some(thread::spawn(move || {
                 let _ = pipe.write_all(&data);
                 let _ = pipe.flush();
@@ -612,23 +656,28 @@ impl CliRunner {
             .map(|pipe| spawn_streaming_reader(pipe, progress));
 
         let mut cancelled = false;
-        let exit_status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {
-                    if token.is_some_and(CancellationToken::is_cancelled) {
-                        cancelled = true;
-                        terminate_child_tree(&mut child, &*self.platform);
-                        break child.wait().ok();
+        let exit_status = if let Some(tok) = token {
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => {
+                        if tok.is_cancelled() {
+                            cancelled = true;
+                            terminate_child_tree(&mut child, &*self.platform);
+                            break child.wait().ok();
+                        }
+                        thread::sleep(CANCEL_POLL_INTERVAL);
                     }
-                    thread::sleep(CANCEL_POLL_INTERVAL);
-                }
-                Err(_) => {
-                    terminate_child_tree(&mut child, &*self.platform);
-                    let _ = child.wait();
-                    break None;
+                    Err(_) => {
+                        terminate_child_tree(&mut child, &*self.platform);
+                        let _ = child.wait();
+                        break None;
+                    }
                 }
             }
+        } else {
+            // No cancellation token: block directly without polling sleep overhead.
+            child.wait().ok()
         };
 
         let stdout_bytes = stdout_handle
@@ -640,8 +689,8 @@ impl CliRunner {
         if let Some(handle) = stdin_handle {
             let _ = handle.join();
         }
-        let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
-        let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+        let stdout = bytes_to_lossy_string(stdout_bytes);
+        let stderr = bytes_to_lossy_string(stderr_bytes);
         let exit_code = exit_status.and_then(|status| status.code());
         let duration_ms = started.elapsed().as_millis() as u64;
 
@@ -816,6 +865,13 @@ fn terminate_child_tree(child: &mut Child, platform: &dyn PlatformServices) {
     let _ = child.kill();
 }
 
+fn bytes_to_lossy_string(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    }
+}
+
 fn summarize(text: &str) -> String {
     let trimmed = text.trim_end();
     if trimmed.chars().count() <= SUMMARY_MAX_CHARS {
@@ -856,5 +912,47 @@ mod tests {
         assert!(parse_progress_line("Cloning into 'demo'...").is_none());
         assert!(parse_progress_line("").is_none());
         assert!(parse_progress_line("error: something failed").is_none());
+    }
+
+    #[test]
+    fn bytes_to_lossy_string_handles_valid_and_invalid_utf8() {
+        assert_eq!(bytes_to_lossy_string(b"hello utf8".to_vec()), "hello utf8");
+        assert_eq!(bytes_to_lossy_string(vec![b'a', 0xff, b'b']), "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn recent_records_filters_and_limits_newest_first() {
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        for i in 1..=5 {
+            runner.record_external(
+                "git",
+                PathBuf::from("."),
+                vec![format!("op-{i}")],
+                CommandMode::Read,
+                i,
+                if i % 2 == 0 { Some(1) } else { Some(0) },
+                "",
+                "",
+            );
+        }
+        assert_eq!(runner.record_count(), 5);
+        let (total, latest) = runner.recent_records(2, false);
+        assert_eq!(total, 5);
+        assert_eq!(
+            latest
+                .iter()
+                .map(|r| r.args[0].as_str())
+                .collect::<Vec<_>>(),
+            vec!["op-5", "op-4"]
+        );
+        let (total, errs) = runner.recent_records(10, true);
+        assert_eq!(total, 5);
+        assert_eq!(
+            errs.iter().map(|r| r.args[0].as_str()).collect::<Vec<_>>(),
+            vec!["op-4", "op-2"]
+        );
+        let (total, empty) = runner.recent_records(0, false);
+        assert_eq!(total, 5);
+        assert!(empty.is_empty());
     }
 }

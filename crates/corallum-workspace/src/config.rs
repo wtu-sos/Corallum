@@ -132,6 +132,25 @@ pub struct AppConfig {
     /// Custom user scripts.
     #[serde(default)]
     pub custom_scripts: Vec<CustomScript>,
+    /// Plugin IDs explicitly disabled by the user.
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
+    /// Selected update check channel (`stable`, `beta`, or `disabled`).
+    #[serde(default)]
+    pub update_channel: crate::update::UpdateChannel,
+    /// Optional custom `latest.json` update feed URL (supports HTTP(S) and `file://`).
+    #[serde(default)]
+    pub update_feed_url: String,
+    /// Maximum concurrent threads for pre-commit hook scripts (default `4`).
+    #[serde(default = "default_hook_concurrency")]
+    pub pre_commit_max_concurrency: usize,
+    /// Configured pre-commit hook scripts executed in parallel before Commit/Amend.
+    #[serde(default)]
+    pub pre_commit_hooks: Vec<crate::pre_commit::PreCommitHook>,
+}
+
+fn default_hook_concurrency() -> usize {
+    crate::pre_commit::DEFAULT_HOOK_CONCURRENCY
 }
 
 /// Errors produced when persisting `config.toml`.

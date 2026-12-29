@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -288,14 +289,14 @@ impl MainShell {
         col = col.child(recent_card);
 
         div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
             .id(ElementId::from(format!(
                 "repo-manager-scroll:{}",
                 self.is_primary
             )))
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
             .child(col)
             .into_any_element()
     }

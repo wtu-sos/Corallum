@@ -10,9 +10,12 @@ description = "Core Git engine for Corallum (gix read paths + unified git CLI ru
 corallum-platform.workspace = true
 gix.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
+similar.workspace = true
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

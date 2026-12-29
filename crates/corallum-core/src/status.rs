@@ -53,6 +53,15 @@ pub struct StatusEntry {
     pub is_untracked: bool,
     /// Whether this entry is an unmerged (conflicted) path.
     pub is_conflicted: bool,
+    /// Stage 1 (Base) object ID for unmerged entries, if non-zero.
+    #[serde(default)]
+    pub stage1_oid: Option<String>,
+    /// Stage 2 (Ours) object ID for unmerged entries, if non-zero.
+    #[serde(default)]
+    pub stage2_oid: Option<String>,
+    /// Stage 3 (Theirs) object ID for unmerged entries, if non-zero.
+    #[serde(default)]
+    pub stage3_oid: Option<String>,
 }
 
 impl StatusEntry {
@@ -144,6 +153,9 @@ impl WorkingTreeStatus {
                             y: '?',
                             is_untracked: true,
                             is_conflicted: false,
+                            stage1_oid: None,
+                            stage2_oid: None,
+                            stage3_oid: None,
                         });
                     }
                 }
@@ -211,6 +223,9 @@ fn parse_ordinary_entry(token: &str) -> Option<StatusEntry> {
         y,
         is_untracked: false,
         is_conflicted: false,
+        stage1_oid: None,
+        stage2_oid: None,
+        stage3_oid: None,
     })
 }
 
@@ -231,7 +246,18 @@ fn parse_rename_entry(token: &str) -> Option<StatusEntry> {
         y,
         is_untracked: false,
         is_conflicted: false,
+        stage1_oid: None,
+        stage2_oid: None,
+        stage3_oid: None,
     })
+}
+
+fn non_zero_oid(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.bytes().all(|b| b == b'0') {
+        None
+    } else {
+        Some(raw.to_string())
+    }
 }
 
 /// `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
@@ -239,9 +265,14 @@ fn parse_unmerged_entry(token: &str) -> Option<StatusEntry> {
     let mut fields = token.splitn(11, ' ');
     let _kind = fields.next()?;
     let xy = fields.next()?;
-    for _ in 0..8 {
-        fields.next()?;
-    }
+    let _sub = fields.next()?;
+    let _m1 = fields.next()?;
+    let _m2 = fields.next()?;
+    let _m3 = fields.next()?;
+    let _mw = fields.next()?;
+    let h1 = fields.next()?;
+    let h2 = fields.next()?;
+    let h3 = fields.next()?;
     let path = fields.next()?;
     let (x, y) = xy_chars(xy);
     Some(StatusEntry {
@@ -251,6 +282,9 @@ fn parse_unmerged_entry(token: &str) -> Option<StatusEntry> {
         y,
         is_untracked: false,
         is_conflicted: true,
+        stage1_oid: non_zero_oid(h1),
+        stage2_oid: non_zero_oid(h2),
+        stage3_oid: non_zero_oid(h3),
     })
 }
 
@@ -317,8 +351,18 @@ mod tests {
         assert_eq!(status.conflicted.len(), 1);
         assert_eq!(status.conflicted[0].path, "both.txt");
         assert!(status.conflicted[0].is_conflicted);
+        assert_eq!(status.conflicted[0].stage1_oid.as_deref(), Some("c1"));
+        assert_eq!(status.conflicted[0].stage2_oid.as_deref(), Some("c2"));
+        assert_eq!(status.conflicted[0].stage3_oid.as_deref(), Some("c3"));
         assert!(status.staged.is_empty() || status.staged.iter().all(|e| e.path != "both.txt"));
         assert!(!status.is_clean());
+
+        let aa = WorkingTreeStatus::parse(
+            "u AA N... 000000 100644 100644 100644 0000000000000000000000000000000000000000 o2 t3 added.txt\0",
+        );
+        assert_eq!(aa.conflicted[0].stage1_oid, None);
+        assert_eq!(aa.conflicted[0].stage2_oid.as_deref(), Some("o2"));
+        assert_eq!(aa.conflicted[0].stage3_oid.as_deref(), Some("t3"));
     }
 
     #[test]

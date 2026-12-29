@@ -4,6 +4,7 @@
 //! isolates the rest of the UI layer from upstream `gpui` / `gpui-component`
 //! API changes.
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
@@ -17,6 +18,8 @@ pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     configure_fonts(cx);
+    // Keep thin scrollbars visibly rendered on Windows instead of auto-hiding.
+    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
 }
 
 /// Apply the Corallum UI and monospace font families to the global theme.

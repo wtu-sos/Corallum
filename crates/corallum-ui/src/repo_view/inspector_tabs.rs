@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -94,6 +95,7 @@ impl RepoView {
         self.tree_dir = dir_path.clone();
         self.tree_loading = true;
         self.tree_preview = None;
+        self.tree_preview_text = None;
         let gix_cache = AppState::gix_cache(cx);
         let key = self.repo.read(cx).repo_key.clone();
         let root = self.repo.read(cx).root.clone();
@@ -139,14 +141,21 @@ impl RepoView {
                     let gix = gix_cache
                         .get_or_open(&key, &root)
                         .map_err(|err| err.to_string())?;
-                    tree::read_blob(&gix, &commit_oid, &file_path, DEFAULT_MAX_BLOB_BYTES)
-                        .map_err(|err| err.to_string())
+                    let preview =
+                        tree::read_blob(&gix, &commit_oid, &file_path, DEFAULT_MAX_BLOB_BYTES)
+                            .map_err(|err| err.to_string())?;
+                    let snippet =
+                        (!preview.is_binary).then(|| preview_snippet(&preview.bytes, 400));
+                    Ok::<_, String>((std::sync::Arc::new(preview), snippet))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.tree_loading = false;
                 match result {
-                    Ok(preview) => this.tree_preview = Some(preview),
+                    Ok((preview, snippet)) => {
+                        this.tree_preview = Some(preview);
+                        this.tree_preview_text = snippet;
+                    }
                     Err(err) => this.notice = Some((format!("读取文件失败：{err}"), true)),
                 }
                 cx.notify();
@@ -239,9 +248,9 @@ impl RepoView {
         }
 
         div()
-            .id(ElementId::from(format!("fhist-scroll:{}", self.id)))
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
+            .id(ElementId::from(format!("fhist-scroll:{}", self.id)))
             .child(col)
             .into_any_element()
     }
@@ -366,10 +375,10 @@ impl RepoView {
             .child(header)
             .child(
                 div()
-                    .id(ElementId::from(format!("blame-scroll:{}", self.id)))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!("blame-scroll:{}", self.id)))
                     .child(body),
             )
             .into_any_element()
@@ -482,7 +491,7 @@ impl RepoView {
         }
 
         let preview_area = if let Some(preview) = self.tree_preview.clone() {
-            let save_bytes = preview.bytes.clone();
+            let save_preview = std::sync::Arc::clone(&preview);
             let save_name = preview.path.clone();
             let preview_body: AnyElement = if preview.is_binary {
                 widgets::empty_hint(
@@ -493,7 +502,8 @@ impl RepoView {
                     muted_fg,
                 )
             } else {
-                widgets::mono_lines(&preview.as_text(), 400, &mono, fg)
+                let text = self.tree_preview_text.as_deref().unwrap_or("");
+                widgets::mono_lines(text, 400, &mono, fg)
             };
             v_flex()
                 .w_full()
@@ -504,7 +514,7 @@ impl RepoView {
                         .w_full()
                         .gap_2()
                         .items_center()
-                        .child(widgets::section_title(preview.path, muted_fg))
+                        .child(widgets::section_title(preview.path.clone(), muted_fg))
                         .when(preview.is_truncated, |r| {
                             r.child(widgets::chip(
                                 "已截断",
@@ -519,7 +529,7 @@ impl RepoView {
                                 .compact()
                                 .label("另存为")
                                 .on_click(cx.listener(move |_this, _, window, cx| {
-                                    let bytes = save_bytes.clone();
+                                    let save_preview = std::sync::Arc::clone(&save_preview);
                                     let suggested = save_name
                                         .rsplit('/')
                                         .next()
@@ -536,7 +546,10 @@ impl RepoView {
                                         false,
                                         move |dest, _window, _cx| {
                                             if !dest.is_empty() {
-                                                let _ = std::fs::write(PathBuf::from(dest), &bytes);
+                                                let _ = std::fs::write(
+                                                    PathBuf::from(dest),
+                                                    &save_preview.bytes,
+                                                );
                                             }
                                         },
                                     );
@@ -555,13 +568,30 @@ impl RepoView {
             .child(header)
             .child(
                 div()
-                    .id(ElementId::from(format!("tree-scroll:{}", self.id)))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!("tree-scroll:{}", self.id)))
                     .child(col)
                     .child(preview_area),
             )
             .into_any_element()
     }
+}
+
+/// Extract up to `max_lines` lines (plus one sentinel line so `mono_lines`
+/// still renders the trailing `…` ellipsis) without decoding the whole blob.
+fn preview_snippet(bytes: &[u8], max_lines: usize) -> String {
+    let mut newlines = 0usize;
+    let mut end = bytes.len();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            newlines += 1;
+            if newlines > max_lines {
+                end = idx + 1;
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
 }

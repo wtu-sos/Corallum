@@ -10,17 +10,29 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod batch;
 pub mod config;
+pub mod cross_search;
 pub mod gitworkspace;
 pub mod poller;
+pub mod pre_commit;
 pub mod recent;
 pub mod refresh;
+pub mod update;
 pub mod watcher;
 pub mod watcher_pool;
 pub mod workspace_store;
 
+pub use batch::{
+    BatchRepoResult, BatchReport, BatchTarget, DEFAULT_BATCH_CONCURRENCY, batch_fetch_all,
+    batch_pull_all,
+};
 pub use config::{
     AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext, ToolSetting,
+};
+pub use cross_search::{
+    DEFAULT_PER_REPO_MATCH_CAP, DEFAULT_SEARCH_CONCURRENCY, GrepMatch, RepoCommitMatches,
+    RepoGrepMatches, cross_repo_commit_search, cross_repo_grep,
 };
 
 pub use corallum_core::RepoOperationState;
@@ -34,11 +46,20 @@ pub use poller::{
     DEFAULT_POLL_INTERVAL, PollTarget, PollerConfig, PollingScheduler, RepoMetaFingerprint,
     count_stashes_fast, probe_repo_badge,
 };
+pub use pre_commit::{
+    DEFAULT_HOOK_CONCURRENCY, DEFAULT_HOOK_TIMEOUT_SECS, HookResult, HookStatus, PreCommitContext,
+    PreCommitHook, PreCommitReport, run_pre_commit_hooks,
+};
 pub use recent::{
     AppPersistedState, MAX_COMMIT_MESSAGE_HISTORY, RecentRepoEntry, RecentReposStore,
     RecentSortOrder, STATE_SCHEMA_VERSION, StoreError,
 };
 pub use refresh::RefreshScope;
+pub use update::{
+    AvailableUpdate, DEFAULT_UPDATE_FEED_URL, ReleaseAsset, ReleaseInfo,
+    UPDATE_MANIFEST_SCHEMA_VERSION, UpdateChannel, UpdateCheckOutcome, UpdateManifest,
+    compare_release, current_platform_key, fetch_manifest,
+};
 pub use watcher::{
     IGNORED_WORKTREE_DIRS, METADATA_DEBOUNCE, RepoWatcher, WORKTREE_DEBOUNCE, WatchChannel,
     WatchEvent, WatcherError,

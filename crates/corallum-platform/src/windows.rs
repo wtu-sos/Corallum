@@ -346,6 +346,65 @@ impl PlatformServices for WindowsPlatformServices {
         })?;
         Ok(status.code())
     }
+
+    fn explorer_context_menu_installed(&self) -> bool {
+        windows_registry::CURRENT_USER
+            .open(EXPLORER_DIR_KEY)
+            .is_ok()
+    }
+
+    fn install_explorer_context_menu(&self, exe_path: &Path) -> Result<(), PlatformError> {
+        install_context_menu_at(EXPLORER_DIR_KEY, EXPLORER_BG_KEY, exe_path)
+    }
+
+    fn uninstall_explorer_context_menu(&self) -> Result<(), PlatformError> {
+        uninstall_context_menu_at(EXPLORER_DIR_KEY, EXPLORER_BG_KEY)
+    }
+}
+
+const EXPLORER_DIR_KEY: &str = r"Software\Classes\Directory\shell\Corallum";
+const EXPLORER_BG_KEY: &str = r"Software\Classes\Directory\Background\shell\Corallum";
+
+fn format_context_menu_command(exe_path: &Path, placeholder: &str) -> String {
+    format!("\"{}\" \"{}\"", exe_path.display(), placeholder)
+}
+
+fn install_context_menu_at(
+    dir_key: &str,
+    bg_key: &str,
+    exe_path: &Path,
+) -> Result<(), PlatformError> {
+    let reg_err = |key: &str, err: String| PlatformError::Launch {
+        program: key.to_string(),
+        source: std::io::Error::other(err),
+    };
+    let icon_val = format!("\"{}\"", exe_path.display());
+
+    for (base, placeholder) in [(dir_key, "%1"), (bg_key, "%V")] {
+        let key = windows_registry::CURRENT_USER
+            .create(base)
+            .map_err(|e| reg_err(base, e.to_string()))?;
+        key.set_string("", "Open with Corallum")
+            .map_err(|e| reg_err(base, e.to_string()))?;
+        key.set_string("Icon", &icon_val)
+            .map_err(|e| reg_err(base, e.to_string()))?;
+
+        let cmd_path = format!(r"{base}\command");
+        let cmd_key = windows_registry::CURRENT_USER
+            .create(&cmd_path)
+            .map_err(|e| reg_err(&cmd_path, e.to_string()))?;
+        cmd_key
+            .set_string("", format_context_menu_command(exe_path, placeholder))
+            .map_err(|e| reg_err(&cmd_path, e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn uninstall_context_menu_at(dir_key: &str, bg_key: &str) -> Result<(), PlatformError> {
+    for base in [dir_key, bg_key] {
+        let _ = windows_registry::CURRENT_USER.remove_tree(base);
+    }
+    Ok(())
 }
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -526,5 +585,31 @@ mod tests {
             platform.open_in_terminal(&missing),
             Err(PlatformError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn explorer_context_menu_install_and_uninstall_isolated_hkcu_key() {
+        let test_root = format!(r"Software\CorallumTest\{}", std::process::id());
+        let dir_key = format!(r"{test_root}\Directory\shell\Corallum");
+        let bg_key = format!(r"{test_root}\Directory\Background\shell\Corallum");
+        let exe = Path::new(r"C:\Program Files\Corallum\corallum.exe");
+
+        install_context_menu_at(&dir_key, &bg_key, exe).expect("install isolated key");
+        let dir_cmd = windows_registry::CURRENT_USER
+            .open(format!(r"{dir_key}\command"))
+            .expect("open dir command")
+            .get_string("")
+            .expect("get cmd");
+        assert_eq!(dir_cmd, r#""C:\Program Files\Corallum\corallum.exe" "%1""#);
+        let bg_cmd = windows_registry::CURRENT_USER
+            .open(format!(r"{bg_key}\command"))
+            .expect("open bg command")
+            .get_string("")
+            .expect("get bg cmd");
+        assert_eq!(bg_cmd, r#""C:\Program Files\Corallum\corallum.exe" "%V""#);
+
+        uninstall_context_menu_at(&dir_key, &bg_key).expect("uninstall isolated key");
+        assert!(windows_registry::CURRENT_USER.open(&dir_key).is_err());
+        let _ = windows_registry::CURRENT_USER.remove_tree(&test_root);
     }
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -20,8 +21,29 @@ use crate::widgets;
 
 /// Height of one commit row in pixels.
 const ROW_HEIGHT: f32 = 34.;
-/// Horizontal spacing per lane column in pixels.
+/// Default horizontal spacing per lane column in pixels.
 const LANE_WIDTH: f32 = 14.;
+/// Minimum spacing per lane column when compressing dense histories.
+const MIN_LANE_WIDTH: f32 = 6.;
+/// Maximum reserved width for the lane graph column before clipping.
+const MAX_GRAPH_WIDTH: f32 = 216.;
+
+/// Compute `(lane_step, reserved_width)` for `cols` active lanes.
+///
+/// Up to `MAX_GRAPH_WIDTH / LANE_WIDTH` (~15) lanes render at full spacing.
+/// Denser histories smoothly compress down to `MIN_LANE_WIDTH`, and anything
+/// beyond `MAX_GRAPH_WIDTH` is strictly clipped by a `ContentMask` so lanes
+/// can never bleed over commit metadata.
+fn lane_metrics(cols: usize) -> (f32, f32) {
+    let cols = cols.max(2);
+    let natural = cols as f32 * LANE_WIDTH;
+    if natural <= MAX_GRAPH_WIDTH {
+        (LANE_WIDTH, natural)
+    } else {
+        let step = (MAX_GRAPH_WIDTH / cols as f32).max(MIN_LANE_WIDTH);
+        (step, MAX_GRAPH_WIDTH)
+    }
+}
 
 fn lane_palette() -> [Hsla; 8] {
     [
@@ -45,7 +67,9 @@ impl RepoView {
         let primary = theme.primary;
         let mono = theme.mono_font_family.clone();
 
-        let filter_bar = self.render_graph_filter_bar(border, muted, muted_fg, cx);
+        let show_filter = self.filter_open || self.filter_results.is_some();
+        let filter_bar =
+            show_filter.then(|| self.render_graph_filter_bar(border, muted, muted_fg, cx));
 
         // Filtered mode renders a flat list (avoiding sparse orphan-lane explosion).
         if let Some(results) = self.filter_results.clone() {
@@ -109,32 +133,24 @@ impl RepoView {
             return v_flex()
                 .size_full()
                 .min_h_0()
-                .child(filter_bar)
+                .when_some(filter_bar, |col, bar| col.child(bar))
                 .child(
                     div()
-                        .id(ElementId::from(format!("filt-scroll:{}", self.id)))
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
+                        .id(ElementId::from(format!("filt-scroll:{}", self.id)))
                         .child(list),
                 )
                 .into_any_element();
         }
 
-        let (commits_len, synthetic, graph_cols, loaded, loading) = {
+        let (revision, commits_len, synthetic, loaded, loading) = {
             let repo = self.repo.read(cx);
-            let graph_cols = repo
-                .graph
-                .rows()
-                .iter()
-                .map(|row| row.max_col as usize + 1)
-                .max()
-                .unwrap_or(1)
-                .clamp(2, 12);
             (
+                repo.revision,
                 repo.commits.len(),
                 !repo.status.is_clean(),
-                graph_cols,
                 repo.loaded_once,
                 repo.refreshing || repo.graph_loading,
             )
@@ -149,7 +165,7 @@ impl RepoView {
             return v_flex()
                 .size_full()
                 .min_h_0()
-                .child(filter_bar)
+                .when_some(filter_bar, |col, bar| col.child(bar))
                 .child(
                     v_flex()
                         .flex_1()
@@ -160,20 +176,53 @@ impl RepoView {
                 .into_any_element();
         }
 
-        let sizes: Rc<Vec<Size<Pixels>>> =
-            Rc::new(vec![size(px(900.), px(ROW_HEIGHT)); visible_len]);
+        let (graph_cols, sizes) = match &self.graph_layout_cache {
+            Some(cache) if cache.revision == revision && cache.visible_len == visible_len => {
+                (cache.cols, Rc::clone(&cache.sizes))
+            }
+            _ => {
+                let cols = self
+                    .repo
+                    .read(cx)
+                    .graph
+                    .rows()
+                    .iter()
+                    .map(|row| row.max_col as usize + 1)
+                    .max()
+                    .unwrap_or(1)
+                    .max(2);
+                let new_sizes: Rc<Vec<Size<Pixels>>> =
+                    Rc::new(vec![size(px(900.), px(ROW_HEIGHT)); visible_len]);
+                self.graph_layout_cache = Some(super::GraphLayoutCache {
+                    revision,
+                    visible_len,
+                    cols,
+                    sizes: Rc::clone(&new_sizes),
+                });
+                (cols, new_sizes)
+            }
+        };
         let list = v_virtual_list(
             cx.entity(),
             ("commit-graph-list", self.id),
             sizes,
             move |this, range, _window, cx| this.render_graph_rows(range, graph_cols, cx),
-        );
+        )
+        .track_scroll(&self.graph_scroll_handle);
 
         v_flex()
             .size_full()
             .min_h_0()
-            .child(filter_bar)
-            .child(div().flex_1().min_h_0().child(list))
+            .when_some(filter_bar, |col, bar| col.child(bar))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .vertical_scrollbar(&self.graph_scroll_handle),
+            )
             .into_any_element()
     }
 
@@ -244,6 +293,9 @@ impl RepoView {
                                 .update(cx, |s, cx| s.set_value("", window, cx));
                             this.filter_path_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
+                            if let Some(prev) = this.filter_token.take() {
+                                prev.cancel();
+                            }
                             this.filter_results = None;
                             this.filter_loading = false;
                             this.filter_seq = this.filter_seq.wrapping_add(1);
@@ -266,6 +318,7 @@ impl RepoView {
         let theme = cx.theme();
         let bg = theme.background;
         let fg = theme.foreground;
+        let border = theme.border;
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
         let primary = theme.primary;
@@ -275,17 +328,39 @@ impl RepoView {
         let mono = theme.mono_font_family.clone();
         let palette = lane_palette();
 
-        let (commits_len, synthetic, _head_oid, status_counts) = {
+        let (commits_len, synthetic, status_counts, loaded_rows) = {
             let repo = self.repo.read(cx);
+            let synthetic = !repo.status.is_clean();
+            let head_oid = repo.head_oid();
+            let mut rows = Vec::with_capacity(range.len());
+            for index in range.clone() {
+                if synthetic && index == 0 {
+                    rows.push(None);
+                    continue;
+                }
+                let commit_idx = if synthetic { index - 1 } else { index };
+                let item = match (
+                    repo.commits.get(commit_idx).cloned(),
+                    repo.graph.row(commit_idx).cloned(),
+                ) {
+                    (Some(commit), Some(graph_row)) => {
+                        let badges = repo.badges.get(&commit.id).cloned().unwrap_or_default();
+                        let is_head = head_oid == Some(commit.id.as_str());
+                        Some((commit, graph_row, badges, is_head))
+                    }
+                    _ => None,
+                };
+                rows.push(item);
+            }
             (
                 repo.commits.len(),
-                !repo.status.is_clean(),
-                repo.head_oid().map(str::to_string),
+                synthetic,
                 (
                     repo.status.staged.len(),
                     repo.status.unstaged.len(),
                     repo.status.untracked.len(),
                 ),
+                rows,
             )
         };
         let visible_len = commits_len + usize::from(synthetic);
@@ -295,15 +370,18 @@ impl RepoView {
             repo.update(cx, |repo, cx| repo.load_more_commits(cx));
         }
 
+        let (lane_step, graph_width) = lane_metrics(graph_cols);
+        let graph_clipped = graph_cols as f32 * lane_step > graph_width + 0.5;
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
-        for index in range {
+        for (index, loaded) in range.into_iter().zip(loaded_rows) {
             if synthetic && index == 0 {
                 let (staged, unstaged, untracked) = status_counts;
                 let row = h_flex()
                     .id(ElementId::from(format!("working-tree-row:{}", self.id)))
                     .w_full()
                     .h(px(ROW_HEIGHT))
-                    .px_2()
+                    .pl_2()
+                    .pr_4()
                     .gap_2()
                     .items_center()
                     .cursor_pointer()
@@ -315,36 +393,27 @@ impl RepoView {
                     }))
                     .child(
                         div()
-                            .w(px(graph_cols as f32 * LANE_WIDTH))
+                            .w(px(graph_width))
+                            .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .child(div().size(px(8.)).rounded_full().bg(primary)),
                     )
                     .child(widgets::chip("工作区", primary, primary_fg))
-                    .child(div().text_sm().child(format!(
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(format!(
                         "未提交的更改：已暂存 {staged} · 未暂存 {unstaged} · 未追踪 {untracked}"
                     )))
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(muted_fg).child("点击查看变更 →"));
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("点击查看变更 →"),
+                    );
                 out.push(row.into_any_element());
                 continue;
             }
 
-            let commit_idx = if synthetic { index - 1 } else { index };
-            let loaded = {
-                let repo = self.repo.read(cx);
-                match (
-                    repo.commits.get(commit_idx).cloned(),
-                    repo.graph.row(commit_idx).cloned(),
-                ) {
-                    (Some(commit), Some(graph_row)) => {
-                        let badges = repo.badges.get(&commit.id).cloned().unwrap_or_default();
-                        let is_head = repo.head_oid() == Some(commit.id.as_str());
-                        Some((commit, graph_row, badges, is_head))
-                    }
-                    _ => None,
-                }
-            };
             let Some((commit, graph_row, badges, is_head)) = loaded else {
                 continue;
             };
@@ -358,9 +427,11 @@ impl RepoView {
                 )))
                 .w_full()
                 .h(px(ROW_HEIGHT))
-                .px_2()
+                .pl_2()
+                .pr_4()
                 .gap_2()
                 .items_center()
+                .overflow_hidden()
                 .cursor_pointer()
                 .hover(|style| style.bg(muted.opacity(0.5)))
                 .on_click(cx.listener(move |this, _, _window, cx| {
@@ -372,26 +443,35 @@ impl RepoView {
             }
             row = row
                 .child(render_lane_canvas(
-                    graph_row, is_head, graph_cols, palette, bg, fg,
+                    graph_row,
+                    is_head,
+                    lane_step,
+                    graph_width,
+                    graph_clipped,
+                    border,
+                    palette,
+                    bg,
+                    fg,
                 ))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .font_family(mono.clone())
                         .text_xs()
                         .text_color(primary)
                         .child(commit.short_id.clone()),
                 );
-            for badge in badges.iter().take(3) {
+            for badge in badges.iter().take(2) {
                 row = row.child(render_badge(
                     badge, primary, primary_fg, muted, muted_fg, success, warning,
                 ));
             }
-            if badges.len() > 3 {
-                row = row.child(widgets::chip(
-                    format!("+{}", badges.len() - 3),
+            if badges.len() > 2 {
+                row = row.child(div().flex_shrink_0().child(widgets::chip(
+                    format!("+{}", badges.len() - 2),
                     muted,
                     muted_fg,
-                ));
+                )));
             }
             row = row
                 .child(
@@ -404,12 +484,16 @@ impl RepoView {
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .max_w(px(110.))
+                        .truncate()
                         .text_xs()
                         .text_color(muted_fg)
                         .child(commit.author_name.clone()),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_xs()
                         .text_color(muted_fg)
                         .child(format_timestamp(commit.author_timestamp)),
@@ -442,95 +526,125 @@ fn render_badge(
         RefBadgeKind::Tag => (badge.name.clone(), warning.opacity(0.22), warning),
     };
     div()
+        .flex_shrink_0()
         .px_2()
         .py_1()
         .rounded_md()
         .bg(bg)
         .text_color(fg)
         .text_xs()
-        .max_w(px(170.))
+        .max_w(px(120.))
         .truncate()
         .child(label)
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_lane_canvas(
     row: GraphRow,
     is_head: bool,
-    cols: usize,
+    lane_step: f32,
+    graph_width: f32,
+    clipped: bool,
+    border: Hsla,
     palette: [Hsla; 8],
     bg: Hsla,
     fg: Hsla,
 ) -> impl IntoElement {
-    let width = px(cols as f32 * LANE_WIDTH);
-    canvas(
+    let width = px(graph_width);
+    let stroke_w = if lane_step < 10. { 1.5 } else { 2.0 };
+    let node_scale = (lane_step / LANE_WIDTH).clamp(0.65, 1.0);
+    let lane_canvas = canvas(
         move |bounds, _window, _cx| (bounds, row, palette),
         move |_bounds, (bounds, row, palette), window, _cx| {
-            let col_x = |col: u16| bounds.origin.x + px(col as f32 * LANE_WIDTH + LANE_WIDTH * 0.5);
-            let top = bounds.origin.y;
-            let mid = bounds.origin.y + bounds.size.height * 0.5;
-            let bottom = bounds.origin.y + bounds.size.height;
-            let color_of = |index: u8| {
-                palette
-                    .get(index as usize % palette.len())
-                    .copied()
-                    .unwrap_or(fg)
-            };
+            // Strictly clip painted lanes/nodes to the reserved graph column so
+            // dense histories can never draw over SHA, badges, or commit text.
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let col_x =
+                    |col: u16| bounds.origin.x + px(col as f32 * lane_step + lane_step * 0.5);
+                let max_x = bounds.origin.x + bounds.size.width + px(lane_step);
+                let top = bounds.origin.y;
+                let mid = bounds.origin.y + bounds.size.height * 0.5;
+                let bottom = bounds.origin.y + bounds.size.height;
+                let color_of = |index: u8| {
+                    palette
+                        .get(index as usize % palette.len())
+                        .copied()
+                        .unwrap_or(fg)
+                };
 
-            for edge in &row.edges {
-                let xf = col_x(edge.from_col);
-                let xt = col_x(edge.to_col);
-                let color = color_of(edge.color);
-                let mut builder = PathBuilder::stroke(px(2.));
-                match edge.kind {
-                    EdgeKind::PassThrough => {
-                        builder.move_to(point(xf, top));
-                        builder.line_to(point(xf, bottom));
+                for edge in &row.edges {
+                    let xf = col_x(edge.from_col);
+                    let xt = col_x(edge.to_col);
+                    if xf > max_x && xt > max_x {
+                        continue;
                     }
-                    EdgeKind::Incoming => {
-                        builder.move_to(point(xf, top));
-                        if edge.from_col == edge.to_col {
-                            builder.line_to(point(xt, mid));
-                        } else {
-                            let yq = top + (mid - top) * 0.5;
-                            builder.cubic_bezier_to(point(xt, mid), point(xf, yq), point(xt, yq));
+                    let color = color_of(edge.color);
+                    let mut builder = PathBuilder::stroke(px(stroke_w));
+                    match edge.kind {
+                        EdgeKind::PassThrough => {
+                            builder.move_to(point(xf, top));
+                            builder.line_to(point(xf, bottom));
+                        }
+                        EdgeKind::Incoming => {
+                            builder.move_to(point(xf, top));
+                            if edge.from_col == edge.to_col {
+                                builder.line_to(point(xt, mid));
+                            } else {
+                                let yq = top + (mid - top) * 0.5;
+                                builder.cubic_bezier_to(
+                                    point(xt, mid),
+                                    point(xf, yq),
+                                    point(xt, yq),
+                                );
+                            }
+                        }
+                        EdgeKind::Outgoing => {
+                            builder.move_to(point(xf, mid));
+                            if edge.from_col == edge.to_col {
+                                builder.line_to(point(xt, bottom));
+                            } else {
+                                let yq = mid + (bottom - mid) * 0.5;
+                                builder.cubic_bezier_to(
+                                    point(xt, bottom),
+                                    point(xf, yq),
+                                    point(xt, yq),
+                                );
+                            }
                         }
                     }
-                    EdgeKind::Outgoing => {
-                        builder.move_to(point(xf, mid));
-                        if edge.from_col == edge.to_col {
-                            builder.line_to(point(xt, bottom));
-                        } else {
-                            let yq = mid + (bottom - mid) * 0.5;
-                            builder.cubic_bezier_to(
-                                point(xt, bottom),
-                                point(xf, yq),
-                                point(xt, yq),
-                            );
-                        }
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, color);
                     }
                 }
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
-                }
-            }
 
-            let cx0 = col_x(row.node_col);
-            let color = color_of(row.node_color);
-            if is_head {
-                paint_disc(window, cx0, mid, px(7.5), color);
-                paint_disc(window, cx0, mid, px(5.4), bg);
-                paint_disc(window, cx0, mid, px(3.8), color);
-            } else if row.is_merge {
-                paint_disc(window, cx0, mid, px(5.5), color);
-                paint_disc(window, cx0, mid, px(3.0), bg);
-            } else {
-                paint_disc(window, cx0, mid, px(4.5), color);
-            }
+                let cx0 = col_x(row.node_col);
+                if cx0 <= max_x {
+                    let color = color_of(row.node_color);
+                    if is_head {
+                        paint_disc(window, cx0, mid, px(7.5 * node_scale), color);
+                        paint_disc(window, cx0, mid, px(5.4 * node_scale), bg);
+                        paint_disc(window, cx0, mid, px(3.8 * node_scale), color);
+                    } else if row.is_merge {
+                        paint_disc(window, cx0, mid, px(5.5 * node_scale), color);
+                        paint_disc(window, cx0, mid, px(3.0 * node_scale), bg);
+                    } else {
+                        paint_disc(window, cx0, mid, px(4.5 * node_scale), color);
+                    }
+                }
+            });
         },
     )
     .w(width)
-    .h(px(ROW_HEIGHT))
+    .h(px(ROW_HEIGHT));
+
+    div()
+        .w(width)
+        .h(px(ROW_HEIGHT))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .when(clipped, |el| el.border_r_1().border_color(border))
+        .child(lane_canvas)
 }
 
 fn paint_disc(window: &mut Window, cx: Pixels, cy: Pixels, radius: Pixels, color: Hsla) {

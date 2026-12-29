@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -38,6 +39,10 @@ pub(super) enum PaletteAction {
     ToggleCommandLog,
     ToggleLanguage,
     RunScript(CustomScript),
+    RunPlugin {
+        plugin_id: String,
+        command_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +252,22 @@ impl MainShell {
             }
         }
 
+        // 6. Active plugin commands (use `try_lock` so UI rendering never blocks).
+        let cat_plugin = i18n::t(lang, "palette.cat_plugin");
+        if let Ok(host) = state.plugin_host.try_lock() {
+            for cmd in host.command_registry().list() {
+                items.push(PaletteItem {
+                    category: cat_plugin,
+                    label: cmd.title.clone(),
+                    detail: format!("{}:{}", cmd.plugin_id, cmd.command_id),
+                    action: PaletteAction::RunPlugin {
+                        plugin_id: cmd.plugin_id.clone(),
+                        command_id: cmd.command_id.clone(),
+                    },
+                });
+            }
+        }
+
         let mut scored: Vec<(i32, usize, PaletteItem)> = items
             .into_iter()
             .enumerate()
@@ -291,7 +312,15 @@ impl MainShell {
                             .background_executor()
                             .spawn(async move { ops::checkout_branch(&runner, &root, &name) })
                             .await;
-                        repo.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                        repo.update(cx, |repo, cx| {
+                            repo.refresh(
+                                RefreshScope::STATUS
+                                    | RefreshScope::REFS
+                                    | RefreshScope::GRAPH
+                                    | RefreshScope::OPERATION_STATE,
+                                cx,
+                            )
+                        });
                     })
                     .detach();
                 }
@@ -347,6 +376,12 @@ impl MainShell {
             PaletteAction::RunScript(script) => {
                 self.run_custom_script(script, cx);
             }
+            PaletteAction::RunPlugin {
+                plugin_id,
+                command_id,
+            } => {
+                self.run_plugin_command(plugin_id, command_id, cx);
+            }
         }
         cx.notify();
     }
@@ -382,6 +417,99 @@ impl MainShell {
                 .spawn(async move { runner.run_external(&cmd, &root, &root, &args) })
                 .await;
             let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    pub(super) fn run_plugin_command(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (root, branch, selected_commit, selected_file) = self
+            .active_tab
+            .and_then(|idx| self.tabs.get(idx))
+            .map(|tab| {
+                let repo = tab.repo.read(cx);
+                let view = tab.view.read(cx);
+                (
+                    repo.root.clone(),
+                    repo.status.branch.branch.clone().unwrap_or_default(),
+                    view.selected_commit.clone().unwrap_or_default(),
+                    view.diff_selection
+                        .as_ref()
+                        .map(|s| s.path().to_string())
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+
+        let plugin_host = AppState::plugin_host(cx);
+        let platform = AppState::platform(cx);
+        let runner = AppState::runner(cx);
+        let ctx = corallum_plugin::PluginContext {
+            repo_path: root.display().to_string(),
+            branch,
+            selected_commit,
+            selected_file,
+            event: None,
+        };
+
+        cx.spawn(async move |this, cx| {
+            let p_id = plugin_id.clone();
+            let c_id = command_id.clone();
+            let started = std::time::Instant::now();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    // Snapshot command metadata under the lock, then release it
+                    // immediately so slow/timed-out plugins never block the UI.
+                    let prepared = plugin_host
+                        .lock()
+                        .map_err(|_| "plugin host lock poisoned".to_string())?
+                        .prepare_command(&p_id, &c_id)
+                        .map_err(|err| err.to_string())?;
+                    let outcome = prepared.execute(&*platform, &ctx);
+                    if let Err(ref err) = outcome
+                        && let Ok(mut host) = plugin_host.lock()
+                    {
+                        host.mark_faulted(&p_id, err.to_string());
+                    }
+                    outcome.map_err(|err| err.to_string())
+                })
+                .await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let (exit_code, stdout, stderr, notice) = match &result {
+                Ok(res) => (
+                    Some(0),
+                    res.output.clone().unwrap_or_default(),
+                    String::new(),
+                    res.notify
+                        .clone()
+                        .or_else(|| Some(format!("插件 {plugin_id}:{command_id} 执行完成"))),
+                ),
+                Err(err) => (
+                    Some(1),
+                    String::new(),
+                    err.clone(),
+                    Some(format!("插件执行失败：{err}")),
+                ),
+            };
+            runner.record_external(
+                format!("plugin:{plugin_id}"),
+                root,
+                vec![command_id],
+                corallum_core::cli::CommandMode::Read,
+                duration_ms,
+                exit_code,
+                &stdout,
+                &stderr,
+            );
+            let _ = this.update(cx, |shell, cx| {
+                shell.manager_notice = notice;
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -495,12 +623,12 @@ impl MainShell {
             )
             .child(
                 div()
-                    .id("palette-list-scroll")
                     .w_full()
                     .flex_1()
                     .min_h_0()
                     .max_h(px(360.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("palette-list-scroll")
                     .child(list),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| {

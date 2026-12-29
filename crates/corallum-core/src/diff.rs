@@ -781,7 +781,8 @@ pub fn untracked_file_diff(
     }
 
     let text = String::from_utf8_lossy(&data);
-    let mut body = String::new();
+    let mut lines: Vec<DiffLine> = Vec::new();
+    let mut body = String::with_capacity(text.len().min(limits.max_bytes) + 64);
     let mut emitted_lines = 0usize;
     let mut missing_trailing_newline = false;
     let mut cut_early = false;
@@ -792,35 +793,73 @@ pub fn untracked_file_diff(
         }
         body.push('+');
         body.push_str(piece);
-        if !piece.ends_with('\n') {
+        let (content, ending) = if piece.ends_with('\n') {
+            split_line_ending(piece)
+        } else {
             // Unterminated final line: close the patch line and emit Git's
             // marker so the missing newline is explicit.
             body.push('\n');
             missing_trailing_newline = true;
-        }
+            (piece, LineEnding::Lf)
+        };
         emitted_lines += 1;
+        lines.push(DiffLine {
+            kind: DiffLineKind::Added,
+            old_lineno: None,
+            new_lineno: Some(emitted_lines as u32),
+            content: content.to_string(),
+            line_ending: ending,
+        });
     }
     if missing_trailing_newline {
-        body.push_str("\\ No newline at end of file\n");
+        let marker = r"\ No newline at end of file";
+        body.push_str(marker);
+        body.push('\n');
+        lines.push(DiffLine {
+            kind: DiffLineKind::NoNewlineMarker,
+            old_lineno: None,
+            new_lineno: None,
+            content: marker.to_string(),
+            line_ending: LineEnding::Lf,
+        });
     }
 
     let is_truncated = truncated_by_size || cut_early;
-    let mut patch = String::new();
-    patch.push_str(&format!("diff --git a/{0} b/{0}\n", relative_path));
-    patch.push_str("new file mode 100644\n");
-    patch.push_str("--- /dev/null\n");
-    patch.push_str(&format!("+++ b/{relative_path}\n"));
+    let mut patch = String::with_capacity(body.len() + relative_path.len() * 3 + 96);
+    patch.push_str("diff --git a/");
+    patch.push_str(relative_path);
+    patch.push_str(" b/");
+    patch.push_str(relative_path);
+    patch.push_str("\nnew file mode 100644\n--- /dev/null\n+++ b/");
+    patch.push_str(relative_path);
+    patch.push('\n');
+    let mut hunks = Vec::new();
     if emitted_lines > 0 {
-        patch.push_str(&format!("@@ -0,0 +1,{emitted_lines} @@\n"));
+        let header = format!("@@ -0,0 +1,{emitted_lines} @@");
+        patch.push_str(&header);
+        patch.push('\n');
         patch.push_str(&body);
+        hunks.push(DiffHunk {
+            header,
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: emitted_lines as u32,
+            lines,
+        });
     }
 
-    let mut file = parse_unified_patch(&patch, &DiffOptions::force_full())
-        .into_iter()
-        .next()
-        .expect("synthesized untracked patch always yields one file");
-    file.is_truncated = is_truncated;
-    Ok(file)
+    Ok(FileDiff {
+        old_path: None,
+        new_path: Some(PathBuf::from(relative_path)),
+        status: FileDiffStatus::Added,
+        is_binary: false,
+        is_truncated,
+        old_mode: None,
+        new_mode: Some(0o100_644),
+        hunks,
+        raw_patch: patch,
+    })
 }
 
 /// Retrieve the changed file list (with numstat additions/deletions) for a
@@ -830,50 +869,59 @@ pub fn commit_changed_files(
     repo_path: &Path,
     commit_id: &str,
 ) -> Result<Vec<CommitFileChange>, DiffError> {
-    let parent = first_parent(repo_path, commit_id)?;
-    let (raw_output, numstat_output) = match &parent {
-        Some(parent_oid) => (
-            runner.run(CliRequest::read(
-                repo_path.to_path_buf(),
-                ["diff", "--raw", "-z", "-M", parent_oid, commit_id],
-            ))?,
-            runner.run(CliRequest::read(
-                repo_path.to_path_buf(),
-                ["diff", "--numstat", "-z", "-M", parent_oid, commit_id],
-            ))?,
-        ),
-        None => (
-            runner.run(CliRequest::read(
-                repo_path.to_path_buf(),
-                [
-                    "diff-tree",
-                    "--root",
-                    "--no-commit-id",
-                    "-r",
-                    "--raw",
-                    "-z",
-                    "-M",
-                    commit_id,
-                ],
-            ))?,
-            runner.run(CliRequest::read(
-                repo_path.to_path_buf(),
-                [
-                    "diff-tree",
-                    "--root",
-                    "--no-commit-id",
-                    "-r",
-                    "--numstat",
-                    "-z",
-                    "-M",
-                    commit_id,
-                ],
-            ))?,
-        ),
+    commit_changed_files_with_parent(runner, repo_path, commit_id, None)
+}
+
+/// Same as [`commit_changed_files`], accepting a known first parent so callers
+/// avoid re-discovering the repository via `gix`.
+///
+/// * `parent_oid = None`: resolve the first parent via `GixRepo::discover`.
+/// * `parent_oid = Some(None)`: treat `commit_id` as a root commit.
+/// * `parent_oid = Some(Some(oid))`: diff against `oid`.
+pub fn commit_changed_files_with_parent(
+    runner: &CliRunner,
+    repo_path: &Path,
+    commit_id: &str,
+    parent_oid: Option<Option<&str>>,
+) -> Result<Vec<CommitFileChange>, DiffError> {
+    let owned_parent: Option<String>;
+    let parent: Option<&str> = match parent_oid {
+        Some(known) => known,
+        None => {
+            owned_parent = first_parent(repo_path, commit_id)?;
+            owned_parent.as_deref()
+        }
+    };
+    let output = match parent {
+        Some(parent_oid) => runner.run(CliRequest::read(
+            repo_path.to_path_buf(),
+            [
+                "diff",
+                "--raw",
+                "--numstat",
+                "-z",
+                "-M",
+                parent_oid,
+                commit_id,
+            ],
+        ))?,
+        None => runner.run(CliRequest::read(
+            repo_path.to_path_buf(),
+            [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "--raw",
+                "--numstat",
+                "-z",
+                "-M",
+                commit_id,
+            ],
+        ))?,
     };
 
-    let raw_entries = parse_raw_z(&raw_output.stdout);
-    let stats = parse_numstat_z(&numstat_output.stdout);
+    let (raw_entries, stats) = parse_combined_raw_numstat_z(&output.stdout);
 
     let mut result = Vec::with_capacity(raw_entries.len());
     for (status, old_path, new_path) in raw_entries {
@@ -912,15 +960,35 @@ pub fn commit_file_diff(
     path: &str,
     options: &DiffOptions,
 ) -> Result<FileDiff, DiffError> {
-    let parent = first_parent(repo_path, commit_id)?;
+    commit_file_diff_with_parent(runner, repo_path, commit_id, path, None, options)
+}
+
+/// Same as [`commit_file_diff`], accepting a known first parent so callers
+/// avoid re-discovering the repository via `gix`.
+pub fn commit_file_diff_with_parent(
+    runner: &CliRunner,
+    repo_path: &Path,
+    commit_id: &str,
+    path: &str,
+    parent_oid: Option<Option<&str>>,
+    options: &DiffOptions,
+) -> Result<FileDiff, DiffError> {
+    let owned_parent: Option<String>;
+    let parent: Option<&str> = match parent_oid {
+        Some(known) => known,
+        None => {
+            owned_parent = first_parent(repo_path, commit_id)?;
+            owned_parent.as_deref()
+        }
+    };
     let run_with_pathspec = |pathspec: &[&str]| -> Result<String, DiffError> {
-        let mut args: Vec<String> = match &parent {
+        let mut args: Vec<String> = match parent {
             Some(parent_oid) => vec![
                 "diff".to_string(),
                 "--no-ext-diff".to_string(),
                 "--no-color".to_string(),
                 "-M".to_string(),
-                parent_oid.clone(),
+                parent_oid.to_string(),
                 commit_id.to_string(),
                 "--".to_string(),
             ],
@@ -945,7 +1013,8 @@ pub fn commit_file_diff(
     let diff = single_file_diff(&output, path, options);
 
     if matches!(diff.status, FileDiffStatus::Added | FileDiffStatus::Deleted)
-        && let Ok(changes) = commit_changed_files(runner, repo_path, commit_id)
+        && let Ok(changes) =
+            commit_changed_files_with_parent(runner, repo_path, commit_id, Some(parent))
         && let Some(change) = changes.iter().find(|change| {
             change.path == path
                 && matches!(
@@ -994,20 +1063,25 @@ fn single_file_diff(patch: &str, path: &str, options: &DiffOptions) -> FileDiff 
     }
 }
 
-/// Parse `git diff --raw -z` output into `(status, old_path, new_path)`.
-fn parse_raw_z(raw: &str) -> Vec<(FileDiffStatus, Option<String>, Option<String>)> {
-    let tokens: Vec<&str> = raw.split('\0').collect();
-    let mut out = Vec::new();
+type RawDiffEntry = (FileDiffStatus, Option<String>, Option<String>);
+type NumstatMap = HashMap<String, (usize, usize, bool)>;
+
+/// Parse combined `git diff --raw --numstat -z` output, splitting cleanly at
+/// the boundary between the raw (`:...`) section and the numstat section.
+fn parse_combined_raw_numstat_z(combined: &str) -> (Vec<RawDiffEntry>, NumstatMap) {
+    let tokens: Vec<&str> = combined.split('\0').collect();
+    let mut raw_out = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
         let token = tokens[index];
-        index += 1;
         if token.is_empty() {
+            index += 1;
             continue;
         }
         let Some(meta) = token.strip_prefix(':') else {
-            continue;
+            break;
         };
+        index += 1;
         let fields: Vec<&str> = meta.split_whitespace().collect();
         if fields.len() < 5 {
             continue;
@@ -1019,7 +1093,7 @@ fn parse_raw_z(raw: &str) -> Vec<(FileDiffStatus, Option<String>, Option<String>
                 let old_path = tokens.get(index).map(|value| (*value).to_string());
                 let new_path = tokens.get(index + 1).map(|value| (*value).to_string());
                 index += 2;
-                out.push((
+                raw_out.push((
                     if kind == 'R' {
                         FileDiffStatus::Renamed
                     } else {
@@ -1045,16 +1119,16 @@ fn parse_raw_z(raw: &str) -> Vec<(FileDiffStatus, Option<String>, Option<String>
                     FileDiffStatus::Deleted => (path, None),
                     _ => (path.clone(), path),
                 };
-                out.push((status, old_path, new_path));
+                raw_out.push((status, old_path, new_path));
             }
         }
     }
-    out
+    let stats = parse_numstat_tokens(&tokens[index..]);
+    (raw_out, stats)
 }
 
-/// Parse `git diff --numstat -z` output keyed by path.
-fn parse_numstat_z(numstat: &str) -> HashMap<String, (usize, usize, bool)> {
-    let tokens: Vec<&str> = numstat.split('\0').collect();
+/// Parse `git diff --numstat -z` tokens keyed by path.
+fn parse_numstat_tokens(tokens: &[&str]) -> NumstatMap {
     let mut out = HashMap::new();
     let mut index = 0usize;
     while index < tokens.len() {

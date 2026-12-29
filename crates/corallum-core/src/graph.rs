@@ -128,8 +128,6 @@ impl GraphLayoutEngine {
 
     /// Process a single commit and append one [`GraphRow`].
     pub fn push(&mut self, commit: &CommitSummary) -> &GraphRow {
-        let lanes_before = self.active_lanes.clone();
-
         // 1. Lanes already waiting for this commit.
         let matching: Vec<usize> = self
             .active_lanes
@@ -140,23 +138,11 @@ impl GraphLayoutEngine {
             })
             .collect();
 
-        // 2. Node column: leftmost waiting lane, or a fresh lane for a new tip
-        //    (initial commit / branch tip not yet known).
-        let node_col = if let Some(&first) = matching.first() {
-            first
-        } else {
-            let slot = self.allocate_lane_slot();
-            let color = self.next_color();
-            self.lane_colors[slot] = color;
-            slot
-        };
-        let node_color = self.lane_colors[node_col];
-
+        // 2. Pass-through lanes: lanes that do not point at this commit carry
+        //    straight through the row untouched. Computed before mutating
+        //    `active_lanes` so we never need to clone it.
         let mut edges: Vec<GraphEdge> = Vec::new();
-
-        // 3. Pass-through lanes: lanes that do not point at this commit carry
-        //    straight through the row untouched.
-        for (col, lane) in lanes_before.iter().enumerate() {
+        for (col, lane) in self.active_lanes.iter().enumerate() {
             if let Some(expected) = lane
                 && expected != &commit.id
             {
@@ -168,6 +154,18 @@ impl GraphLayoutEngine {
                 });
             }
         }
+
+        // 3. Node column: leftmost waiting lane, or a fresh lane for a new tip
+        //    (initial commit / branch tip not yet known).
+        let node_col = if let Some(&first) = matching.first() {
+            first
+        } else {
+            let slot = self.allocate_lane_slot();
+            let color = self.next_color();
+            self.lane_colors[slot] = color;
+            slot
+        };
+        let node_color = self.lane_colors[node_col];
 
         // 4. Consume every lane that was waiting for this commit and draw
         //    incoming edges converging into the node.

@@ -3,6 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -77,6 +78,7 @@ impl RepoView {
                 let p_theirs = entry.path.clone();
                 let p_resolve = entry.path.clone();
                 let p_merge = entry.path.clone();
+                let entry_for_builtin = entry.clone();
                 section = section.child(
                     h_flex()
                         .w_full()
@@ -91,6 +93,15 @@ impl RepoView {
                                 .truncate()
                                 .text_sm()
                                 .child(entry.path.clone()),
+                        )
+                        .child(
+                            Button::new(format!("conflict-builtin:{}:{}", self.id, entry.path))
+                                .primary()
+                                .compact()
+                                .label("内置三方解决")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_merge_resolver(entry_for_builtin.clone(), window, cx);
+                                })),
                         )
                         .child(
                             Button::new(format!("conflict-merge:{}:{}", self.id, entry.path))
@@ -108,13 +119,18 @@ impl RepoView {
                                 .label(i18n::t(lang, "conflict.ours"))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_ours.clone();
-                                    this.run_simple_op("采纳 Ours", cx, move |runner, root| {
-                                        advanced_ops::checkout_ours(&runner, &root, &p)
-                                            .and_then(|()| {
-                                                advanced_ops::mark_resolved(&runner, &root, &p)
-                                            })
-                                            .map_err(|err| err.to_string())
-                                    });
+                                    this.run_simple_op_scoped(
+                                        "采纳 Ours",
+                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::checkout_ours(&runner, &root, &p)
+                                                .and_then(|()| {
+                                                    advanced_ops::mark_resolved(&runner, &root, &p)
+                                                })
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
                                 })),
                         )
                         .child(
@@ -124,13 +140,18 @@ impl RepoView {
                                 .label(i18n::t(lang, "conflict.theirs"))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_theirs.clone();
-                                    this.run_simple_op("采纳 Theirs", cx, move |runner, root| {
-                                        advanced_ops::checkout_theirs(&runner, &root, &p)
-                                            .and_then(|()| {
-                                                advanced_ops::mark_resolved(&runner, &root, &p)
-                                            })
-                                            .map_err(|err| err.to_string())
-                                    });
+                                    this.run_simple_op_scoped(
+                                        "采纳 Theirs",
+                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::checkout_theirs(&runner, &root, &p)
+                                                .and_then(|()| {
+                                                    advanced_ops::mark_resolved(&runner, &root, &p)
+                                                })
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
                                 })),
                         )
                         .child(
@@ -140,8 +161,9 @@ impl RepoView {
                                 .label(i18n::t(lang, "conflict.resolved"))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_resolve.clone();
-                                    this.run_simple_op(
+                                    this.run_simple_op_scoped(
                                         "标记已解决",
+                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
                                         cx,
                                         move |runner, root| {
                                             advanced_ops::mark_resolved(&runner, &root, &p)
@@ -206,11 +228,11 @@ impl RepoView {
         column = column.child(self.render_commit_composer(cx));
 
         div()
-            .id(ElementId::from(format!("working-tree-scroll:{}", self.id)))
             .w_full()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
+            .id(ElementId::from(format!("working-tree-scroll:{}", self.id)))
             .child(column)
             .into_any_element()
     }
@@ -249,10 +271,15 @@ impl RepoView {
                         .compact()
                         .label("全部取消暂存")
                         .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.run_simple_op("取消暂存全部", cx, move |runner, root| {
-                                ops::unstage_all(&runner, &root, unborn)
-                                    .map_err(|err| err.to_string())
-                            });
+                            this.run_simple_op_scoped(
+                                "取消暂存全部",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::unstage_all(&runner, &root, unborn)
+                                        .map_err(|err| err.to_string())
+                                },
+                            );
                         })),
                 );
             }
@@ -263,9 +290,14 @@ impl RepoView {
                         .compact()
                         .label("全部暂存")
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.run_simple_op("暂存全部", cx, move |runner, root| {
-                                ops::stage_all(&runner, &root).map_err(|err| err.to_string())
-                            });
+                            this.run_simple_op_scoped(
+                                "暂存全部",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::stage_all(&runner, &root).map_err(|err| err.to_string())
+                                },
+                            );
                         })),
                 );
             }
@@ -374,10 +406,15 @@ impl RepoView {
                         .label("取消暂存")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let p = p.clone();
-                            this.run_simple_op("取消暂存", cx, move |runner, root| {
-                                ops::unstage_files(&runner, &root, &[p], unborn)
-                                    .map_err(|err| err.to_string())
-                            });
+                            this.run_simple_op_scoped(
+                                "取消暂存",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::unstage_files(&runner, &root, &[p], unborn)
+                                        .map_err(|err| err.to_string())
+                                },
+                            );
                         })),
                 );
             }
@@ -392,10 +429,15 @@ impl RepoView {
                             .label("暂存")
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 let p = p_stage.clone();
-                                this.run_simple_op("暂存文件", cx, move |runner, root| {
-                                    ops::stage_files(&runner, &root, &[p])
-                                        .map_err(|err| err.to_string())
-                                });
+                                this.run_simple_op_scoped(
+                                    "暂存文件",
+                                    RefreshScope::STATUS,
+                                    cx,
+                                    move |runner, root| {
+                                        ops::stage_files(&runner, &root, &[p])
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
                             })),
                     )
                     .child(
@@ -416,8 +458,9 @@ impl RepoView {
                                     move |_, _, cx| {
                                         let p = p.clone();
                                         entity.update(cx, |this, cx| {
-                                            this.run_simple_op(
+                                            this.run_simple_op_scoped(
                                                 "丢弃修改",
+                                                RefreshScope::STATUS,
                                                 cx,
                                                 move |runner, root| {
                                                     ops::discard_files(
@@ -449,10 +492,15 @@ impl RepoView {
                             .label("暂存")
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 let p = p_stage.clone();
-                                this.run_simple_op("暂存文件", cx, move |runner, root| {
-                                    ops::stage_files(&runner, &root, &[p])
-                                        .map_err(|err| err.to_string())
-                                });
+                                this.run_simple_op_scoped(
+                                    "暂存文件",
+                                    RefreshScope::STATUS,
+                                    cx,
+                                    move |runner, root| {
+                                        ops::stage_files(&runner, &root, &[p])
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
                             })),
                     )
                     .child(
@@ -473,7 +521,11 @@ impl RepoView {
                                     move |_, _, cx| {
                                         let p = p.clone();
                                         entity.update(cx, |this, cx| {
-                                            this.run_simple_op("删除未追踪文件", cx, move |runner, root| {
+                                            this.run_simple_op_scoped(
+                                                "删除未追踪文件",
+                                                RefreshScope::STATUS,
+                                                cx,
+                                                move |runner, root| {
                                                 ops::discard_files(
                                                     &runner,
                                                     &root,
@@ -546,6 +598,23 @@ impl RepoView {
                     .gap_2()
                     .child(widgets::section_title("提交 (Commit)", fg))
                     .child(div().flex_1())
+                    .child(
+                        if self.sign_commit {
+                            Button::new("composer-sign-toggle").primary()
+                        } else {
+                            Button::new("composer-sign-toggle").ghost()
+                        }
+                        .compact()
+                        .label(if self.sign_commit {
+                            "签名 -S: 开"
+                        } else {
+                            "签名 -S"
+                        })
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.sign_commit = !this.sign_commit;
+                            cx.notify();
+                        })),
+                    )
                     .child(amend_btn),
             );
 
@@ -627,13 +696,28 @@ impl RepoView {
                             })
                             .child(hint),
                     )
-                    .child(if busy && !committing {
+                    .child(if self.hook_cancel_token.is_some() {
+                        Button::new("composer-hooks-cancel")
+                            .outline()
+                            .compact()
+                            .label("取消 Hook")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if let Some(tok) = this.hook_cancel_token.take() {
+                                    tok.cancel();
+                                }
+                                this.busy_label = None;
+                                this.notice = Some(("已取消提交前 Hook".to_string(), false));
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else if busy && !committing {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
                             .child("其他操作进行中…")
+                            .into_any_element()
                     } else {
-                        div().size_0()
+                        div().size_0().into_any_element()
                     }),
             )
             .into_any_element()
@@ -736,15 +820,16 @@ impl RepoView {
                         this.notice = Some((format!("启动外部合并工具失败：{err}"), true));
                     }
                 }
-                this.repo
-                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                this.repo.update(cx, |repo, cx| {
+                    repo.refresh(RefreshScope::STATUS | RefreshScope::OPERATION_STATE, cx)
+                });
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn do_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn do_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy_label.is_some() {
             return;
         }
@@ -756,6 +841,100 @@ impl RepoView {
             return;
         }
         let amend = self.amend_mode;
+        let sign = self.sign_commit;
+
+        // Gather enabled pre-commit hooks from `config.toml`.
+        let (hooks, max_concurrency) = {
+            let cfg = AppState::get(cx).config.config();
+            let enabled: Vec<_> = cfg
+                .pre_commit_hooks
+                .iter()
+                .filter(|h| h.enabled)
+                .cloned()
+                .collect();
+            (enabled, cfg.pre_commit_max_concurrency)
+        };
+
+        // Zero enabled hooks → commit immediately with zero modal or extra threads.
+        if hooks.is_empty() {
+            self.execute_git_commit(trimmed, amend, sign, window, cx);
+            return;
+        }
+
+        let (root, branch, staged_files) = {
+            let repo = self.repo.read(cx);
+            (
+                repo.root.clone(),
+                repo.status.branch.branch.clone().unwrap_or_default(),
+                repo.status
+                    .staged
+                    .iter()
+                    .map(|e| e.path.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let ctx = corallum_workspace::pre_commit::PreCommitContext {
+            repo_path: root,
+            branch,
+            message: trimmed.clone(),
+            amend,
+            sign,
+            staged_files,
+        };
+        let token = corallum_core::cli::CancellationToken::new();
+        self.hook_cancel_token = Some(token.clone());
+        self.set_busy(
+            Some(&format!("正在执行提交前 Hook ({} 个)…", hooks.len())),
+            cx,
+        );
+        self.notice = None;
+
+        let platform = AppState::platform(cx);
+        let runner = AppState::runner(cx);
+        let token_bg = token.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    corallum_workspace::pre_commit::run_pre_commit_hooks(
+                        platform,
+                        runner,
+                        &hooks,
+                        &ctx,
+                        max_concurrency,
+                        Some(token_bg),
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.hook_cancel_token = None;
+                this.busy_label = None;
+                this.progress = None;
+                if token.is_cancelled() {
+                    this.notice = Some(("已取消提交前 Hook".to_string(), false));
+                    cx.notify();
+                    return;
+                }
+                if report.all_passed {
+                    // All hooks passed → NO confirmation modal, commit directly!
+                    this.execute_git_commit(trimmed, amend, sign, window, cx);
+                } else {
+                    this.open_pre_commit_failure_dialog(report, trimmed, amend, sign, window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn execute_git_commit(
+        &mut self,
+        trimmed: String,
+        amend: bool,
+        sign: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_busy(
             Some(if amend {
                 "Amend 提交中…"
@@ -775,11 +954,8 @@ impl RepoView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let outcome = if amend {
-                        ops::commit_amend(&runner, &root_bg, &message_bg)
-                    } else {
-                        ops::commit(&runner, &root_bg, &message_bg)
-                    };
+                    let outcome =
+                        ops::commit_with_options(&runner, &root_bg, &message_bg, amend, sign);
                     outcome.map(|_oid| ()).map_err(|err| err.to_string())
                 })
                 .await;
@@ -813,8 +989,15 @@ impl RepoView {
                         this.notice = Some((format!("提交 失败：{err}"), true));
                     }
                 }
-                this.repo
-                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                this.repo.update(cx, |repo, cx| {
+                    repo.refresh(
+                        RefreshScope::STATUS
+                            | RefreshScope::REFS
+                            | RefreshScope::GRAPH
+                            | RefreshScope::OPERATION_STATE,
+                        cx,
+                    )
+                });
                 cx.notify();
             });
         })

@@ -105,6 +105,17 @@ pub fn probe_repo_badge(
     repo_key: &str,
     repo_path: &Path,
 ) -> Result<(RepoBadgeSummary, RepoMetaFingerprint), String> {
+    let (summary, fingerprint, _, _) =
+        probe_repo_badge_with_dirs(runner, gix_cache, repo_key, repo_path)?;
+    Ok((summary, fingerprint))
+}
+
+fn probe_repo_badge_with_dirs(
+    runner: &CliRunner,
+    gix_cache: &GixHandleCache,
+    repo_key: &str,
+    repo_path: &Path,
+) -> Result<(RepoBadgeSummary, RepoMetaFingerprint, PathBuf, PathBuf), String> {
     let gix = gix_cache
         .get_or_open(repo_key, repo_path)
         .map_err(|err| err.to_string())?;
@@ -132,7 +143,7 @@ pub fn probe_repo_badge(
         has_conflicts: !wt.conflicted.is_empty(),
         last_checked_at: Some(Utc::now()),
     };
-    Ok((summary, fingerprint))
+    Ok((summary, fingerprint, git_dir, common_dir))
 }
 
 /// Target repository entry tracked by [`PollingScheduler`].
@@ -175,6 +186,8 @@ impl Default for PollerConfig {
 }
 
 struct CachedProbe {
+    git_dir: PathBuf,
+    common_dir: PathBuf,
     fingerprint: RepoMetaFingerprint,
     last_full_probe: Instant,
 }
@@ -318,21 +331,29 @@ fn coordinator_loop(
             if !target.repo_path.is_dir() {
                 continue;
             }
-            let skip = {
+            // Snapshot cached metadata dirs & fingerprint under the lock, then
+            // do filesystem stat checks outside the lock without touching
+            // `gix_cache` (so polled repos cannot evict active repo handles).
+            let cached_snapshot = {
                 let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(cached) = state.cache.get(&target.repo_key)
-                    && now.saturating_duration_since(cached.last_full_probe) < full_refresh_interval
-                {
-                    if let Ok(gix) = gix_cache.get_or_open(&target.repo_key, &target.repo_path) {
-                        let current = RepoMetaFingerprint::compute(gix.git_dir(), gix.common_dir());
-                        current == cached.fingerprint
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
+                state
+                    .cache
+                    .get(&target.repo_key)
+                    .filter(|cached| {
+                        now.saturating_duration_since(cached.last_full_probe)
+                            < full_refresh_interval
+                    })
+                    .map(|cached| {
+                        (
+                            cached.git_dir.clone(),
+                            cached.common_dir.clone(),
+                            cached.fingerprint.clone(),
+                        )
+                    })
             };
+            let skip = cached_snapshot.is_some_and(|(git_dir, common_dir, prev_fp)| {
+                RepoMetaFingerprint::compute(&git_dir, &common_dir) == prev_fp
+            });
             if !skip {
                 to_probe.push_back(target);
             }
@@ -364,8 +385,13 @@ fn coordinator_loop(
                     let Some(target) = next else {
                         break;
                     };
-                    if let Ok((summary, fingerprint)) =
-                        probe_repo_badge(&runner, &gix_cache, &target.repo_key, &target.repo_path)
+                    if let Ok((summary, fingerprint, git_dir, common_dir)) =
+                        probe_repo_badge_with_dirs(
+                            &runner,
+                            &gix_cache,
+                            &target.repo_key,
+                            &target.repo_path,
+                        )
                     {
                         {
                             let (lock, _) = &*shared;
@@ -374,6 +400,8 @@ fn coordinator_loop(
                             state.cache.insert(
                                 target.repo_key.clone(),
                                 CachedProbe {
+                                    git_dir,
+                                    common_dir,
                                     fingerprint,
                                     last_full_probe: Instant::now(),
                                 },

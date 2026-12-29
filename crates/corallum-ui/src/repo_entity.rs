@@ -90,6 +90,12 @@ pub struct RepoEntity {
     /// Bumped every time a refresh or page append completes, so views can
     /// react to changes in a single comparison.
     pub revision: u64,
+    /// Bumped only when working tree `status` is refreshed (`Ok`).
+    pub status_revision: u64,
+    /// Most recent locally triggered refresh `(timestamp, scope)` used to
+    /// suppress duplicate `GitMetadata` watcher events immediately after a UI
+    /// write operation.
+    pub last_local_refresh: Option<(std::time::Instant, RefreshScope)>,
     /// Monotonic generation used to discard stale async results.
     generation: u64,
     /// Last refresh error, if any.
@@ -128,6 +134,8 @@ impl RepoEntity {
             refreshing: false,
             pending_scope: RefreshScope::NONE,
             revision: 0,
+            status_revision: 0,
+            last_local_refresh: None,
             generation: 0,
             last_error: None,
             loaded_once: false,
@@ -184,8 +192,30 @@ impl RepoEntity {
     /// Schedule a scoped refresh. Multiple calls while a refresh is running are
     /// merged into a single follow-up pass.
     pub fn refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        self.refresh_inner(scope, true, cx);
+    }
+
+    /// Schedule a scoped refresh originating from the filesystem watcher (does
+    /// not stamp `last_local_refresh`).
+    pub fn refresh_from_watcher(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        self.refresh_inner(scope, false, cx);
+    }
+
+    fn refresh_inner(&mut self, scope: RefreshScope, mark_local: bool, cx: &mut Context<Self>) {
         if scope.is_empty() {
             return;
+        }
+        if mark_local {
+            let now = std::time::Instant::now();
+            let merged = match self.last_local_refresh {
+                Some((prev_at, prev_scope))
+                    if now.duration_since(prev_at) < std::time::Duration::from_millis(350) =>
+                {
+                    prev_scope | scope
+                }
+                _ => scope,
+            };
+            self.last_local_refresh = Some((now, merged));
         }
         self.pending_scope |= scope;
         if !self.refreshing {
@@ -238,7 +268,10 @@ impl RepoEntity {
         let mut errors: Vec<String> = Vec::new();
         if let Some(result) = outcome.status {
             match result {
-                Ok(value) => self.status = value,
+                Ok(value) => {
+                    self.status = value;
+                    self.status_revision = self.status_revision.wrapping_add(1);
+                }
                 Err(err) => errors.push(format!("status: {err}")),
             }
         }
@@ -285,11 +318,21 @@ impl RepoEntity {
             self.graph_loading = false;
             match result {
                 Ok(snapshot) => {
-                    let mut engine = corallum_core::graph::GraphLayoutEngine::new();
-                    engine.push_batch(&snapshot.commits);
-                    self.commits = snapshot.commits;
-                    self.graph = engine;
-                    self.next_cursor = snapshot.next_cursor;
+                    let unchanged = self.commits.len() >= snapshot.commits.len()
+                        && (snapshot.next_cursor.is_some()
+                            || self.commits.len() == snapshot.commits.len())
+                        && self
+                            .commits
+                            .iter()
+                            .zip(snapshot.commits.iter())
+                            .all(|(existing, fresh)| existing.id == fresh.id);
+                    if !unchanged {
+                        let mut engine = corallum_core::graph::GraphLayoutEngine::new();
+                        engine.push_batch(&snapshot.commits);
+                        self.commits = snapshot.commits;
+                        self.graph = engine;
+                        self.next_cursor = snapshot.next_cursor;
+                    }
                 }
                 Err(err) => errors.push(format!("graph: {err}")),
             }
@@ -400,9 +443,17 @@ fn compute_refresh(
         match gix_cache.get_or_open(&repo_key, &root) {
             Ok(gix) => {
                 if scope.contains(RefreshScope::REFS) {
-                    outcome.head = Some(gix.head_info().map_err(|err| err.to_string()));
-                    outcome.refs = Some(gix.list_refs().map_err(|err| err.to_string()));
-                    outcome.badges = Some(gix.ref_badge_map().map_err(|err| err.to_string()));
+                    let head_res = gix.head_info();
+                    let refs_res = gix.list_refs();
+                    let badges_res = match (&refs_res, &head_res) {
+                        (Ok(listing), Ok(head)) => {
+                            Ok(corallum_core::GixRepo::ref_badge_map_from(listing, head))
+                        }
+                        (Err(err), _) | (_, Err(err)) => Err(err.to_string()),
+                    };
+                    outcome.head = Some(head_res.map_err(|err| err.to_string()));
+                    outcome.refs = Some(refs_res.map_err(|err| err.to_string()));
+                    outcome.badges = Some(badges_res);
                     outcome.remotes =
                         Some(list_remotes(&runner, &root).map_err(|err| err.to_string()));
                 }

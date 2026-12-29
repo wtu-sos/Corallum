@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -241,10 +242,10 @@ impl MainShell {
             .child(div().px_2().py_1().child(Input::new(&self.ws_search_input)))
             .child(
                 div()
-                    .id("workspace-panel-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("workspace-panel-scroll")
                     .child(list),
             )
             .into_any_element()

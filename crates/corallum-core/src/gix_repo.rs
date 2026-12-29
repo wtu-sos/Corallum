@@ -218,7 +218,7 @@ pub struct RevwalkPage {
 struct WalkCacheEntry {
     scope: WalkScope,
     tips: Vec<String>,
-    ids: Vec<gix::ObjectId>,
+    ids: Arc<Vec<gix::ObjectId>>,
 }
 
 /// Maximum number of cached walk id sequences kept per repository handle.
@@ -399,10 +399,16 @@ impl GixRepo {
     pub fn ref_badge_map(&self) -> Result<RefBadgeMap, RepoError> {
         let listing = self.list_refs()?;
         let head = self.head_info()?;
+        Ok(Self::ref_badge_map_from(&listing, &head))
+    }
+
+    /// Build a [`RefBadgeMap`] from an already-fetched [`RefListing`] and
+    /// [`HeadInfo`], avoiding redundant reference enumeration.
+    pub fn ref_badge_map_from(listing: &RefListing, head: &HeadInfo) -> RefBadgeMap {
         let mut map: RefBadgeMap = HashMap::new();
 
-        let current_branch = match &head {
-            HeadInfo::Branch { name, .. } => Some(name.clone()),
+        let current_branch = match head {
+            HeadInfo::Branch { name, .. } => Some(name.as_str()),
             _ => None,
         };
 
@@ -410,8 +416,8 @@ impl GixRepo {
         // branches, remote branches, and tags.
         let mut local: Vec<&RefInfo> = listing.local_branches.iter().collect();
         local.sort_by(|a, b| {
-            let a_is_head = current_branch.as_deref() == Some(a.name.as_str());
-            let b_is_head = current_branch.as_deref() == Some(b.name.as_str());
+            let a_is_head = current_branch == Some(a.name.as_str());
+            let b_is_head = current_branch == Some(b.name.as_str());
             (!a_is_head, a.name.as_str()).cmp(&(!b_is_head, b.name.as_str()))
         });
         for info in local {
@@ -419,7 +425,7 @@ impl GixRepo {
                 map.entry(oid.clone()).or_default().push(RefBadge {
                     name: info.name.clone(),
                     kind: RefBadgeKind::LocalBranch,
-                    is_head: current_branch.as_deref() == Some(info.name.as_str()),
+                    is_head: current_branch == Some(info.name.as_str()),
                 });
             }
         }
@@ -441,7 +447,7 @@ impl GixRepo {
                 });
             }
         }
-        if let HeadInfo::Detached { oid } = &head {
+        if let HeadInfo::Detached { oid } = head {
             map.entry(oid.clone()).or_default().insert(
                 0,
                 RefBadge {
@@ -451,7 +457,7 @@ impl GixRepo {
                 },
             );
         }
-        Ok(map)
+        map
     }
 
     /// Resolve the starting commit tips for `scope`.
@@ -510,17 +516,20 @@ impl GixRepo {
         repo: &gix::Repository,
         scope: WalkScope,
         tips: &[String],
-    ) -> Result<Vec<gix::ObjectId>, RepoError> {
+    ) -> Result<Arc<Vec<gix::ObjectId>>, RepoError> {
         {
-            let cache = self
+            let mut cache = self
                 .walk_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(entry) = cache
+            if let Some(idx) = cache
                 .iter()
-                .find(|entry| entry.scope == scope && entry.tips == tips)
+                .position(|entry| entry.scope == scope && entry.tips == tips)
             {
-                return Ok(entry.ids.clone());
+                let entry = cache.remove(idx);
+                let ids = Arc::clone(&entry.ids);
+                cache.push(entry);
+                return Ok(ids);
             }
         }
 
@@ -539,6 +548,7 @@ impl GixRepo {
             let info = item?;
             ids.push(info.id);
         }
+        let ids = Arc::new(ids);
 
         let mut cache = self
             .walk_cache
@@ -550,9 +560,43 @@ impl GixRepo {
         cache.push(WalkCacheEntry {
             scope,
             tips: tips.to_vec(),
-            ids: ids.clone(),
+            ids: Arc::clone(&ids),
         });
         Ok(ids)
+    }
+
+    /// Stream up to `max_commits` author `(name, email, timestamp_secs)` tuples
+    /// reachable from `HEAD` without populating `walk_cache`, traversing the
+    /// full history, or decoding commit messages/parent lists.
+    pub fn sample_head_authors(
+        &self,
+        max_commits: usize,
+    ) -> Result<Vec<(String, String, i64)>, RepoError> {
+        let cap = max_commits.max(1);
+        let repo = self.repo.to_thread_local();
+        let head = repo.head()?;
+        if head.is_unborn() {
+            return Ok(Vec::new());
+        }
+        let Some(head_id) = head.id() else {
+            return Ok(Vec::new());
+        };
+        let walk = repo
+            .rev_walk([head_id.detach()])
+            .sorting(gix::revision::walk::Sorting::DateOrder)
+            .all()?;
+        let mut out = Vec::new();
+        for item in walk.take(cap) {
+            let info = item?;
+            let commit = repo.find_commit(info.id)?;
+            let author = commit.author()?;
+            out.push((
+                author.name.to_string(),
+                author.email.to_string(),
+                author.time()?.seconds,
+            ));
+        }
+        Ok(out)
     }
 
     /// Look up a single commit by full or abbreviated hex object id.
@@ -562,6 +606,23 @@ impl GixRepo {
             .map_err(|_| RepoError::InvalidOid(id.to_string()))?;
         let commit = repo.find_commit(oid)?;
         describe_commit(&commit)
+    }
+
+    /// Read raw blob bytes for `hex_oid` directly from the object database
+    /// (zero subprocesses), returning `(bytes, total_size, is_truncated)`.
+    pub fn read_oid_blob(
+        &self,
+        hex_oid: &str,
+        max_bytes: usize,
+    ) -> Result<(Vec<u8>, usize, bool), RepoError> {
+        let repo = self.repo.to_thread_local();
+        let oid = gix::ObjectId::from_hex(hex_oid.trim().as_bytes())
+            .map_err(|_| RepoError::InvalidOid(hex_oid.to_string()))?;
+        let object = repo.find_object(oid)?;
+        let data = object.data.as_slice();
+        let total = data.len();
+        let truncated = total > max_bytes;
+        Ok((data[..total.min(max_bytes)].to_vec(), total, truncated))
     }
 
     /// Borrow the underlying thread-safe `gix` handle for crate-internal

@@ -110,10 +110,11 @@ impl RepoWatcher {
             notify::recommended_watcher(move |result: notify::Result<Event>| {
                 let message = match result {
                     Ok(event) => {
-                        if metadata_event_relevant(&event, &meta_git, &meta_common) {
+                        let scope = metadata_event_scope(&event, &meta_git, &meta_common);
+                        if !scope.is_empty() {
                             Some(WatchMessage::Event {
                                 channel: WatchChannel::GitMetadata,
-                                scope: RefreshScope::ALL,
+                                scope,
                             })
                         } else {
                             None
@@ -271,29 +272,84 @@ fn debounce_loop(rx: Receiver<WatchMessage>, on_event: WatchCallback) {
     }
 }
 
-/// Returns `true` when a metadata-channel event targets relevant Git state.
-fn metadata_event_relevant(event: &Event, git_dir: &Path, common_dir: &Path) -> bool {
-    event.paths.iter().any(|path| {
+/// Classify a metadata-channel event into the narrowest [`RefreshScope`]
+/// needed (returns [`RefreshScope::NONE`] for irrelevant noise).
+fn metadata_event_scope(event: &Event, git_dir: &Path, common_dir: &Path) -> RefreshScope {
+    let mut scope = RefreshScope::NONE;
+    for path in &event.paths {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            return false;
+            continue;
         };
         // Lock files are transient noise created by Git itself.
         if name.ends_with(".lock") {
-            return false;
+            continue;
         }
         for root in [git_dir, common_dir] {
-            if let Ok(relative) = path.strip_prefix(root) {
-                if let Some(Component::Normal(first)) = relative.components().next()
-                    && (first == "objects" || first == "logs")
-                {
-                    return false;
-                }
-                return true;
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            // On linked worktrees, `common_dir` may contain `..` relative to
+            // `git_dir` (e.g. `.git/worktrees/wt/../..`). A strip against
+            // `git_dir` would yield leading `..` components; skip and let
+            // `common_dir` match cleanly.
+            if matches!(relative.components().next(), Some(Component::ParentDir)) {
+                continue;
+            }
+            scope |= scope_for_git_relative(relative);
+            break;
+        }
+    }
+    scope
+}
+
+fn scope_for_git_relative(relative: &Path) -> RefreshScope {
+    let mut components = relative.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        return RefreshScope::NONE;
+    };
+    let first_str = first.to_string_lossy();
+    match first_str.as_ref() {
+        "objects" => RefreshScope::NONE,
+        "logs" => {
+            // Keep general reflog noise ignored, except stash reflog updates.
+            let rest: Vec<_> = components
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect();
+            if rest.len() == 2 && rest[0] == "refs" && rest[1] == "stash" {
+                RefreshScope::STASH
+            } else {
+                RefreshScope::NONE
             }
         }
-        // Ignore paths that are outside the watched Git directories.
-        false
-    })
+        "index" => RefreshScope::STATUS,
+        "HEAD" | "packed-refs" => RefreshScope::STATUS | RefreshScope::REFS | RefreshScope::GRAPH,
+        "refs" => match components.next() {
+            Some(Component::Normal(sub)) if sub == "stash" => RefreshScope::STASH,
+            Some(Component::Normal(sub)) if sub == "tags" => {
+                RefreshScope::REFS | RefreshScope::GRAPH
+            }
+            _ => RefreshScope::STATUS | RefreshScope::REFS | RefreshScope::GRAPH,
+        },
+        "MERGE_HEAD"
+        | "REBASE_HEAD"
+        | "rebase-merge"
+        | "rebase-apply"
+        | "CHERRY_PICK_HEAD"
+        | "REVERT_HEAD"
+        | "BISECT_LOG"
+        | "BISECT_START"
+        | "BISECT_NAMES"
+        | "BISECT_EXPECTED_REV" => RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+        "COMMIT_EDITMSG" | "ORIG_HEAD" | "FETCH_HEAD" | "config" | "description" | "hooks"
+        | "info" | "rr-cache" => RefreshScope::NONE,
+        _ => RefreshScope::STATUS,
+    }
+}
+
+/// Returns `true` when a metadata-channel event targets relevant Git state.
+#[cfg(test)]
+fn metadata_event_relevant(event: &Event, git_dir: &Path, common_dir: &Path) -> bool {
+    !metadata_event_scope(event, git_dir, common_dir).is_empty()
 }
 
 /// Returns `true` when a worktree-channel event touches a non-ignored path.
@@ -435,6 +491,57 @@ mod tests {
             git_dir,
             common
         ));
+        assert_eq!(
+            metadata_event_scope(&event_for(r"D:\work\repo\.git\index"), git_dir, common),
+            RefreshScope::STATUS
+        );
+        assert_eq!(
+            metadata_event_scope(
+                &event_for(r"D:\work\repo\.git\refs\tags\v1.0"),
+                git_dir,
+                common
+            ),
+            RefreshScope::REFS | RefreshScope::GRAPH
+        );
+        assert_eq!(
+            metadata_event_scope(&event_for(r"D:\work\repo\.git\refs\stash"), git_dir, common),
+            RefreshScope::STASH
+        );
+        assert_eq!(
+            metadata_event_scope(&event_for(r"D:\work\repo\.git\MERGE_HEAD"), git_dir, common),
+            RefreshScope::STATUS | RefreshScope::OPERATION_STATE
+        );
+        assert_eq!(
+            metadata_event_scope(
+                &event_for(r"D:\work\repo\.git\COMMIT_EDITMSG"),
+                git_dir,
+                common
+            ),
+            RefreshScope::NONE
+        );
+        assert_eq!(
+            metadata_event_scope(&event_for(r"D:\work\repo\.git\config"), git_dir, common),
+            RefreshScope::NONE
+        );
+        // Linked worktree where common_dir has `..\..` relative to git_dir.
+        let wt_git = Path::new(r"D:\work\repo\.git\worktrees\wt");
+        let wt_common = Path::new(r"D:\work\repo\.git\worktrees\wt\..\..");
+        assert_eq!(
+            metadata_event_scope(
+                &event_for(r"D:\work\repo\.git\worktrees\wt\..\..\refs\heads\wt-branch"),
+                wt_git,
+                wt_common
+            ),
+            RefreshScope::STATUS | RefreshScope::REFS | RefreshScope::GRAPH
+        );
+        assert_eq!(
+            metadata_event_scope(
+                &event_for(r"D:\work\repo\.git\worktrees\wt\..\..\objects\ab\cdef"),
+                wt_git,
+                wt_common
+            ),
+            RefreshScope::NONE
+        );
 
         let root = Path::new(r"D:\work\repo");
         assert!(worktree_event_relevant(
@@ -570,12 +677,14 @@ mod tests {
         repo.git(&wt_path, &["commit", "-m", "worktree commit"]);
 
         let deadline = Instant::now() + Duration::from_secs(3);
-        let mut saw_metadata = false;
+        let mut saw_metadata_refs = false;
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(event) if event.channel == WatchChannel::GitMetadata => {
-                    assert!(event.scope.contains(RefreshScope::REFS));
-                    saw_metadata = true;
+                Ok(event)
+                    if event.channel == WatchChannel::GitMetadata
+                        && event.scope.contains(RefreshScope::REFS) =>
+                {
+                    saw_metadata_refs = true;
                     break;
                 }
                 Ok(_) => {}
@@ -583,8 +692,8 @@ mod tests {
             }
         }
         assert!(
-            saw_metadata,
-            "expected a GitMetadata event after committing in the linked worktree"
+            saw_metadata_refs,
+            "expected a GitMetadata event with REFS scope after committing in the linked worktree"
         );
     }
 }

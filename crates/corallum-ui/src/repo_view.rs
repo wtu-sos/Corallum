@@ -9,29 +9,40 @@ mod graph;
 mod hunk_view;
 mod inspector;
 mod inspector_tabs;
+mod interactive_rebase;
+mod lfs_flow_dialogs;
+mod merge_view;
+mod pre_commit_dialog;
 mod reflog;
 mod sidebar;
+mod stats_view;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffMode, DiffState};
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, VirtualListScrollHandle, h_flex, h_resizable, resizable_panel, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use corallum_core::advanced_ops::{self, ReflogEntry};
+use corallum_core::bisect;
 use corallum_core::blame::{BlameLine, FileHistoryEntry};
 use corallum_core::diff::{self, CommitFileChange, DiffOptions, FileDiff, FileDiffStatus};
 use corallum_core::gix_repo::{CommitDetail, CommitSummary, WalkScope};
+use corallum_core::ipc::IpcDecision;
 use corallum_core::operation_state::RepoOperationState;
-use corallum_core::ops;
+use corallum_core::ops::{self, CommitSignature};
 use corallum_core::patch_io::{self, ArchiveFormat};
 use corallum_core::search::CommitSearchFilter;
+use corallum_core::stats::RepoStats;
 use corallum_core::tree::{BlobPreview, TreeEntry};
 use corallum_workspace::RefreshScope;
 
@@ -52,6 +63,12 @@ pub enum CenterMode {
     Changes,
     /// HEAD Reflog browsing & recovery.
     Reflog,
+    /// Repository statistics (`GixRepo`-backed contributor/trend/hour charts).
+    Stats,
+    /// Built-in 3-way conflict resolver (Layout A).
+    Merge,
+    /// Visual Interactive Rebase editor (`--git-editor-ipc`).
+    InteractiveRebase,
 }
 
 /// Right-hand inspector tab mode.
@@ -115,6 +132,13 @@ pub struct DiffMeta {
     pub parse_error: Option<String>,
 }
 
+struct GraphLayoutCache {
+    revision: u64,
+    visible_len: usize,
+    cols: usize,
+    sizes: Rc<Vec<Size<Pixels>>>,
+}
+
 /// Per-tab repository workbench view.
 pub struct RepoView {
     /// Unique view id (for element sizing keys).
@@ -125,6 +149,8 @@ pub struct RepoView {
     pub center_mode: CenterMode,
     /// Collapse state of sidebar sections.
     pub sidebar_sections: sidebar::SidebarSections,
+    /// Inline live filter box at the top of the Fork-style sidebar.
+    pub sidebar_filter_input: Entity<InputState>,
     /// Selected commit OID (in graph view).
     pub selected_commit: Option<String>,
     /// Loaded details for [`selected_commit`](Self::selected_commit).
@@ -140,8 +166,17 @@ pub struct RepoView {
     pub diff_state: Option<Entity<DiffState>>,
     /// Metadata about the currently loaded diff.
     pub diff_meta: Option<DiffMeta>,
-    /// Raw parsed diff from `corallum-core`.
-    pub diff_raw: Option<FileDiff>,
+    /// Raw parsed diff from `corallum-core`, shared via `Arc` to avoid cloning
+    /// full patch buffers per row/button closure in the hunk staging view.
+    pub diff_raw: Option<Arc<FileDiff>>,
+    /// Flattened `(hunk_idx, line_idx)` index for virtualized hunk staging.
+    hunk_rows: hunk_view::HunkRowIndex,
+    /// Cached row sizes aligned 1:1 with `hunk_rows` for `v_virtual_list`.
+    hunk_sizes: Rc<Vec<Size<Pixels>>>,
+    /// Persistent scroll handle for the commit graph virtual list.
+    graph_scroll_handle: VirtualListScrollHandle,
+    /// Persistent scroll handle for the hunk staging virtual list.
+    hunk_scroll_handle: VirtualListScrollHandle,
     /// Whether a diff request is in flight.
     pub diff_loading: bool,
     /// Error message from the last diff load.
@@ -167,6 +202,9 @@ pub struct RepoView {
     pub notice: Option<(String, bool)>,
     /// Last observed [`RepoEntity::revision`].
     pub last_revision: u64,
+    /// Last observed [`RepoEntity::status_revision`] (used to avoid reloading
+    /// worktree diffs on non-status refreshes).
+    last_status_revision: u64,
     /// Current right-hand inspector mode.
     pub inspector_mode: InspectorMode,
     /// Interactive Hunk/line staging view toggle (for working-tree text diffs).
@@ -180,6 +218,9 @@ pub struct RepoView {
     pub reflog_loading: bool,
     /// Commit graph filter controls and results.
     pub filter_open: bool,
+    /// Whether secondary repository tools (`Git Flow`, `LFS`, patch, archive)
+    /// are expanded in the repo toolbar.
+    pub repo_tools_open: bool,
     pub filter_grep_input: Entity<InputState>,
     pub filter_author_input: Entity<InputState>,
     pub filter_path_input: Entity<InputState>,
@@ -187,6 +228,10 @@ pub struct RepoView {
     pub filter_results: Option<Vec<CommitSummary>>,
     pub filter_loading: bool,
     pub filter_seq: u64,
+    /// Cooperative cancellation token for the active graph filter search.
+    pub filter_token: Option<corallum_core::cli::CancellationToken>,
+    /// Cached layout sizing for the virtualized commit graph list.
+    graph_layout_cache: Option<GraphLayoutCache>,
     /// File History tab state.
     pub history_path: Option<String>,
     pub history_entries: Vec<FileHistoryEntry>,
@@ -200,8 +245,25 @@ pub struct RepoView {
     /// Commit File Tree tab state.
     pub tree_dir: String,
     pub tree_entries: Vec<TreeEntry>,
-    pub tree_preview: Option<BlobPreview>,
+    pub tree_preview: Option<Arc<BlobPreview>>,
+    /// Pre-decoded preview snippet (first 400 lines) computed off the UI thread.
+    pub tree_preview_text: Option<String>,
     pub tree_loading: bool,
+    /// GPG/SSH signing toggle in the commit composer (`-S`).
+    pub sign_commit: bool,
+    /// Signature metadata for the selected commit.
+    pub commit_signature: Option<CommitSignature>,
+    /// Active built-in 3-way merge conflict resolver state.
+    pub merge_view: Option<merge_view::MergeViewState>,
+    /// Active visual interactive rebase session state.
+    pub rebase_state: Option<interactive_rebase::InteractiveRebaseState>,
+    /// Pending `GIT_EDITOR` commit-message callback (`reword` / `squash`).
+    pub pending_commit_msg_cb: Option<(String, std::sync::mpsc::Sender<IpcDecision>, String)>,
+    /// Cached repository statistics.
+    pub repo_stats: Option<RepoStats>,
+    pub stats_loading: bool,
+    /// Cancellation handle for an active pre-commit hook run.
+    pub hook_cancel_token: Option<corallum_core::cli::CancellationToken>,
     _repo_sub: Subscription,
 }
 
@@ -211,11 +273,10 @@ impl RepoView {
         let message_input = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder("提交信息（第一行为标题，空行后为详细说明）")
         });
-        let filter_grep_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("关键字 (--grep)…"));
-        let filter_author_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("作者 (--author)…"));
-        let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径过滤…"));
+        let filter_grep_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索提交…"));
+        let filter_author_input = cx.new(|cx| InputState::new(window, cx).placeholder("作者"));
+        let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径"));
+        let sidebar_filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let history = {
             let key = repo.read(cx).root.clone();
             let platform = AppState::platform(cx);
@@ -232,6 +293,7 @@ impl RepoView {
             repo,
             center_mode: CenterMode::Graph,
             sidebar_sections: sidebar::SidebarSections::default(),
+            sidebar_filter_input,
             selected_commit: None,
             commit_detail: None,
             commit_changes: Vec::new(),
@@ -241,6 +303,10 @@ impl RepoView {
             diff_state: None,
             diff_meta: None,
             diff_raw: None,
+            hunk_rows: Vec::new(),
+            hunk_sizes: Rc::new(Vec::new()),
+            graph_scroll_handle: VirtualListScrollHandle::new(),
+            hunk_scroll_handle: VirtualListScrollHandle::new(),
             diff_loading: false,
             diff_error: None,
             diff_seq: 0,
@@ -254,6 +320,7 @@ impl RepoView {
             progress: None,
             notice: None,
             last_revision: 0,
+            last_status_revision: 0,
             inspector_mode: InspectorMode::Details,
             hunk_staging_mode: true,
             selected_hunk_lines: BTreeMap::new(),
@@ -261,6 +328,7 @@ impl RepoView {
             reflog_entries: Vec::new(),
             reflog_loading: false,
             filter_open: false,
+            repo_tools_open: false,
             filter_grep_input,
             filter_author_input,
             filter_path_input,
@@ -268,6 +336,8 @@ impl RepoView {
             filter_results: None,
             filter_loading: false,
             filter_seq: 0,
+            filter_token: None,
+            graph_layout_cache: None,
             history_path: None,
             history_entries: Vec::new(),
             history_loading: false,
@@ -279,7 +349,16 @@ impl RepoView {
             tree_dir: String::new(),
             tree_entries: Vec::new(),
             tree_preview: None,
+            tree_preview_text: None,
             tree_loading: false,
+            sign_commit: false,
+            commit_signature: None,
+            merge_view: None,
+            rebase_state: None,
+            pending_commit_msg_cb: None,
+            repo_stats: None,
+            stats_loading: false,
+            hook_cancel_token: None,
             _repo_sub: repo_sub,
         };
         view.sync_with_repo(cx);
@@ -291,6 +370,8 @@ impl RepoView {
         self.center_mode = mode;
         if mode == CenterMode::Reflog {
             self.load_reflog(cx);
+        } else if mode == CenterMode::Stats && self.repo_stats.is_none() {
+            self.load_stats(cx);
         }
         cx.notify();
     }
@@ -306,6 +387,9 @@ impl RepoView {
             until: String::new(),
             scope: self.filter_scope,
         };
+        if let Some(prev) = self.filter_token.take() {
+            prev.cancel();
+        }
         if !filter.has_criteria() {
             self.filter_results = None;
             self.filter_loading = false;
@@ -316,20 +400,30 @@ impl RepoView {
         self.filter_seq = self.filter_seq.wrapping_add(1);
         let seq = self.filter_seq;
         self.filter_loading = true;
+        let token = corallum_core::cli::CancellationToken::new();
+        self.filter_token = Some(token.clone());
         let runner = AppState::runner(cx);
         let root = self.repo.read(cx).root.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    corallum_core::search::search_commits(&runner, &root, &filter, 0, 200, None)
-                        .map_err(|err| err.to_string())
+                    corallum_core::search::search_commits(
+                        &runner,
+                        &root,
+                        &filter,
+                        0,
+                        200,
+                        Some(&token),
+                    )
+                    .map_err(|err| err.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.filter_seq != seq {
                     return;
                 }
+                this.filter_token = None;
                 this.filter_loading = false;
                 match result {
                     Ok(page) => this.filter_results = Some(page.commits),
@@ -345,23 +439,29 @@ impl RepoView {
     /// React to a new [`RepoEntity::revision`]: refresh default selection and
     /// worktree diffs as needed.
     pub fn sync_with_repo(&mut self, cx: &mut Context<Self>) {
-        let (revision, head_oid, commits_len, has_selected) = {
+        let (revision, status_revision) = {
+            let repo = self.repo.read(cx);
+            (repo.revision, repo.status_revision)
+        };
+        if revision == self.last_revision {
+            return;
+        }
+        self.last_revision = revision;
+        let status_changed = status_revision != self.last_status_revision;
+        self.last_status_revision = status_revision;
+
+        let (head_oid, commits_len, has_selected) = {
             let repo = self.repo.read(cx);
             let has_selected = self
                 .selected_commit
                 .as_ref()
                 .is_some_and(|oid| repo.commits.iter().any(|commit| &commit.id == oid));
             (
-                repo.revision,
                 repo.head_oid().map(str::to_string),
                 repo.commits.len(),
                 has_selected,
             )
         };
-        if revision == self.last_revision {
-            return;
-        }
-        self.last_revision = revision;
 
         if !has_selected
             && commits_len > 0
@@ -374,8 +474,9 @@ impl RepoView {
             self.select_commit(oid, cx);
         }
 
-        // Keep a worktree diff selection alive; reload it so edits appear live.
-        if let Some(selection) = self.diff_selection.clone()
+        // Keep a worktree diff selection alive; reload only when `status` refreshed.
+        if status_changed
+            && let Some(selection) = self.diff_selection.clone()
             && selection.is_worktree()
         {
             let still_present = {
@@ -409,6 +510,9 @@ impl RepoView {
         self.diff_state = None;
         self.diff_meta = None;
         self.diff_raw = None;
+        self.hunk_rows.clear();
+        self.hunk_sizes = Rc::new(Vec::new());
+        self.hunk_scroll_handle.set_offset(point(px(0.), px(0.)));
         self.diff_error = None;
         self.diff_loading = false;
         self.diff_seq = self.diff_seq.wrapping_add(1);
@@ -446,9 +550,16 @@ impl RepoView {
                     let detail = gix
                         .get_commit(&oid_bg)
                         .map_err(|err| format!("读取提交详情失败：{err}"))?;
-                    let changes = diff::commit_changed_files(&runner, &root, &oid_bg)
-                        .map_err(|err| format!("读取提交文件列表失败：{err}"))?;
-                    Ok::<_, String>((detail, changes))
+                    let first_parent = detail.parent_ids.first().map(String::as_str);
+                    let changes = diff::commit_changed_files_with_parent(
+                        &runner,
+                        &root,
+                        &oid_bg,
+                        Some(first_parent),
+                    )
+                    .map_err(|err| format!("读取提交文件列表失败：{err}"))?;
+                    let signature = ops::commit_signature(&runner, &root, &oid_bg).ok();
+                    Ok::<_, String>((detail, changes, signature))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -457,8 +568,9 @@ impl RepoView {
                 }
                 this.detail_loading = false;
                 match result {
-                    Ok((detail, changes)) => {
+                    Ok((detail, changes, signature)) => {
                         this.commit_detail = Some(detail);
+                        this.commit_signature = signature;
                         let first_path = changes
                             .iter()
                             .find(|change| {
@@ -508,9 +620,19 @@ impl RepoView {
         self.diff_state = None;
         self.diff_meta = None;
         self.diff_raw = None;
+        self.hunk_rows.clear();
+        self.hunk_sizes = Rc::new(Vec::new());
 
         let runner = AppState::runner(cx);
         let root = self.repo.read(cx).root.clone();
+        let known_parent: Option<Option<String>> = match &selection {
+            DiffSelection::Commit { commit_id, .. } => self
+                .commit_detail
+                .as_ref()
+                .filter(|d| &d.id == commit_id)
+                .map(|d| d.parent_ids.first().cloned()),
+            _ => None,
+        };
         let options = if force_full {
             DiffOptions::force_full()
         } else {
@@ -521,9 +643,12 @@ impl RepoView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    match selection_bg {
+                    let file_diff = match selection_bg {
                         DiffSelection::Commit { commit_id, path } => {
-                            diff::commit_file_diff(&runner, &root, &commit_id, &path, &options)
+                            let parent_ref = known_parent.as_ref().map(|opt| opt.as_deref());
+                            diff::commit_file_diff_with_parent(
+                                &runner, &root, &commit_id, &path, parent_ref, &options,
+                            )
                         }
                         DiffSelection::Staged(path) => {
                             diff::staged_file_diff(&runner, &root, &path, &options)
@@ -535,7 +660,8 @@ impl RepoView {
                             diff::untracked_file_diff(&root, &path, &options)
                         }
                     }
-                    .map_err(|err| err.to_string())
+                    .map_err(|err| err.to_string())?;
+                    Ok::<_, String>(parse_diff_in_background(file_diff))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -544,7 +670,9 @@ impl RepoView {
                 }
                 this.diff_loading = false;
                 match result {
-                    Ok(file_diff) => this.apply_loaded_diff(file_diff, cx),
+                    Ok((file_diff, files, meta)) => {
+                        this.apply_loaded_diff(file_diff, files, meta, cx)
+                    }
                     Err(err) => {
                         this.diff_error = Some(err);
                     }
@@ -555,36 +683,13 @@ impl RepoView {
         .detach();
     }
 
-    fn apply_loaded_diff(&mut self, file_diff: FileDiff, cx: &mut Context<Self>) {
-        use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
-
-        let mut parse_error = None;
-        let files: Vec<DiffFile> = if file_diff.is_binary || file_diff.raw_patch.trim().is_empty() {
-            Vec::new()
-        } else {
-            match DiffFile::parse_with(
-                &file_diff.raw_patch,
-                DiffParseOptions::new().truncated_hunks(file_diff.is_truncated),
-            ) {
-                Ok(files) => files,
-                Err(err) => {
-                    parse_error = Some(err.to_string());
-                    Vec::new()
-                }
-            }
-        };
-        let is_empty = files.is_empty() && parse_error.is_none() && !file_diff.is_binary;
-        let meta = DiffMeta {
-            path: file_diff.display_path(),
-            status: file_diff.status,
-            is_binary: file_diff.is_binary,
-            is_truncated: file_diff.is_truncated,
-            additions: file_diff.additions(),
-            deletions: file_diff.deletions(),
-            is_empty,
-            parse_error,
-        };
-
+    fn apply_loaded_diff(
+        &mut self,
+        file_diff: FileDiff,
+        files: Vec<gpui_kit::component::diff::DiffFile>,
+        meta: DiffMeta,
+        cx: &mut Context<Self>,
+    ) {
         let state = if files.is_empty() {
             None
         } else {
@@ -596,7 +701,10 @@ impl RepoView {
             Some(state)
         };
 
-        self.diff_raw = Some(file_diff);
+        let (hunk_rows, hunk_sizes) = hunk_view::build_hunk_index(&file_diff);
+        self.diff_raw = Some(Arc::new(file_diff));
+        self.hunk_rows = hunk_rows;
+        self.hunk_sizes = hunk_sizes;
         self.diff_meta = Some(meta);
         self.diff_state = state;
         self.diff_error = None;
@@ -673,7 +781,9 @@ impl RepoView {
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Push, cx)));
         let reveal_btn = Button::new("repo-reveal")
             .ghost()
-            .label("在资源管理器显示")
+            .compact()
+            .label("目录")
+            .tooltip("在资源管理器中显示")
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
                 let platform = AppState::platform(cx);
@@ -684,7 +794,9 @@ impl RepoView {
             }));
         let terminal_btn = Button::new("repo-terminal")
             .ghost()
-            .label("打开终端")
+            .compact()
+            .label("终端")
+            .tooltip("在终端中打开")
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
                 let platform = AppState::platform(cx);
@@ -697,14 +809,18 @@ impl RepoView {
         let mut bar = h_flex()
             .w_full()
             .px_3()
-            .py_2()
-            .gap_2()
+            .py_1p5()
+            .gap_1p5()
             .items_center()
             .border_b_1()
             .border_color(border)
-            .bg(muted.opacity(0.25))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-            .child(widgets::chip(head_label, primary, primary_fg));
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .child(widgets::chip(head_label, primary.opacity(0.12), primary));
 
         if ahead > 0 || behind > 0 {
             bar = bar.child(widgets::chip(
@@ -714,99 +830,145 @@ impl RepoView {
             ));
         }
         if dirty > 0 {
-            bar = bar.child(widgets::chip(format!("● {dirty} 变更"), muted, muted_fg));
+            bar = bar.child(widgets::chip(format!("● {dirty}"), muted, muted_fg));
         }
+        let _ = primary_fg;
         if let Some(label) = &self.busy_label {
             bar = bar.child(div().text_xs().text_color(muted_fg).child(label.clone()));
         }
         if let Some(progress) = &self.progress {
             bar = bar.child(div().text_xs().text_color(muted_fg).child(progress.clone()));
         }
-        let patch_btn = Button::new("repo-apply-patch")
-            .ghost()
-            .compact()
-            .label("应用补丁")
-            .on_click(cx.listener(|_this, _, window, cx| {
-                let entity = cx.entity();
-                dialogs::prompt_input_dialog(
-                    window,
-                    cx,
-                    "应用补丁 (git am / apply)",
-                    "输入 .patch 文件路径（使用 git am 应用邮箱格式补丁）：",
-                    r"例如：D:\temp\0001-feat.patch",
-                    None,
-                    "应用",
-                    false,
-                    move |raw, _window, cx| {
-                        if raw.is_empty() {
-                            return;
-                        }
-                        let path = PathBuf::from(raw);
-                        entity.update(cx, |this, cx| {
-                            this.run_simple_op("应用补丁", cx, move |runner, root| {
-                                patch_io::am_patch(&runner, &root, &path)
-                                    .map_err(|err| err.to_string())
-                            });
-                        });
-                    },
-                );
-            }));
-        let archive_btn = Button::new("repo-archive")
-            .ghost()
-            .compact()
-            .label("导出归档")
-            .on_click(cx.listener(|this, _, window, cx| {
-                let entity = cx.entity();
-                let rev = this
-                    .selected_commit
-                    .clone()
-                    .unwrap_or_else(|| "HEAD".to_string());
-                let suggested = format!("{}.zip", this.repo.read(cx).display_name());
-                dialogs::prompt_input_dialog(
-                    window,
-                    cx,
-                    "导出 Zip 归档",
-                    format!("导出版本 {} 为 .zip 文件：", &rev[..rev.len().min(8)]),
-                    r"例如：D:\temp\snapshot.zip",
-                    Some(&suggested),
-                    "导出",
-                    false,
-                    move |raw, _window, cx| {
-                        if raw.is_empty() {
-                            return;
-                        }
-                        let out = PathBuf::from(raw);
-                        let rev = rev.clone();
-                        entity.update(cx, |this, cx| {
-                            this.run_simple_op("导出归档", cx, move |runner, root| {
-                                patch_io::export_archive(
-                                    &runner,
-                                    &root,
-                                    &rev,
-                                    ArchiveFormat::Zip,
-                                    &out,
-                                )
-                                .map_err(|err| err.to_string())
-                            });
-                        });
-                    },
-                );
-            }));
+        let more_btn = if self.repo_tools_open {
+            Button::new("repo-more-tools").outline()
+        } else {
+            Button::new("repo-more-tools").ghost()
+        }
+        .compact()
+        .label(if self.repo_tools_open {
+            "更多 ▴"
+        } else {
+            "更多 ▾"
+        })
+        .on_click(cx.listener(|this, _, _window, cx| {
+            this.repo_tools_open = !this.repo_tools_open;
+            cx.notify();
+        }));
 
         bar = bar
             .child(div().flex_1())
-            .child(refresh_btn)
-            .child(fetch_btn)
-            .child(pull_btn)
-            .child(push_btn)
-            .child(widgets::toolbar_divider(border))
-            .child(patch_btn)
-            .child(archive_btn)
+            .child(refresh_btn.compact())
+            .child(fetch_btn.compact())
+            .child(pull_btn.compact())
+            .child(push_btn.compact())
             .child(widgets::toolbar_divider(border))
             .child(reveal_btn)
-            .child(terminal_btn);
+            .child(terminal_btn)
+            .child(more_btn);
 
         let mut container = v_flex().w_full().child(bar);
+        if self.repo_tools_open {
+            let patch_btn = Button::new("repo-apply-patch")
+                .ghost()
+                .compact()
+                .label("应用补丁")
+                .on_click(cx.listener(|_this, _, window, cx| {
+                    let entity = cx.entity();
+                    dialogs::prompt_input_dialog(
+                        window,
+                        cx,
+                        "应用补丁 (git am / apply)",
+                        "输入 .patch 文件路径（使用 git am 应用邮箱格式补丁）：",
+                        r"例如：D:\temp\0001-feat.patch",
+                        None,
+                        "应用",
+                        false,
+                        move |raw, _window, cx| {
+                            if raw.is_empty() {
+                                return;
+                            }
+                            let path = PathBuf::from(raw);
+                            entity.update(cx, |this, cx| {
+                                this.run_simple_op("应用补丁", cx, move |runner, root| {
+                                    patch_io::am_patch(&runner, &root, &path)
+                                        .map_err(|err| err.to_string())
+                                });
+                            });
+                        },
+                    );
+                }));
+            let archive_btn = Button::new("repo-archive")
+                .ghost()
+                .compact()
+                .label("导出归档")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let entity = cx.entity();
+                    let rev = this
+                        .selected_commit
+                        .clone()
+                        .unwrap_or_else(|| "HEAD".to_string());
+                    let suggested = format!("{}.zip", this.repo.read(cx).display_name());
+                    dialogs::prompt_input_dialog(
+                        window,
+                        cx,
+                        "导出 Zip 归档",
+                        format!("导出版本 {} 为 .zip 文件：", &rev[..rev.len().min(8)]),
+                        r"例如：D:\temp\snapshot.zip",
+                        Some(&suggested),
+                        "导出",
+                        false,
+                        move |raw, _window, cx| {
+                            if raw.is_empty() {
+                                return;
+                            }
+                            let out = PathBuf::from(raw);
+                            let rev = rev.clone();
+                            entity.update(cx, |this, cx| {
+                                this.run_simple_op("导出归档", cx, move |runner, root| {
+                                    patch_io::export_archive(
+                                        &runner,
+                                        &root,
+                                        &rev,
+                                        ArchiveFormat::Zip,
+                                        &out,
+                                    )
+                                    .map_err(|err| err.to_string())
+                                });
+                            });
+                        },
+                    );
+                }));
+            let flow_btn = Button::new("repo-git-flow")
+                .ghost()
+                .compact()
+                .label("Git Flow")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_git_flow_dialog(window, cx);
+                }));
+            let lfs_btn = Button::new("repo-lfs")
+                .ghost()
+                .compact()
+                .label("LFS")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_lfs_dialog(window, cx);
+                }));
+            container = container.child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .bg(muted.opacity(0.22))
+                    .child(div().text_xs().text_color(muted_fg).child("更多工具："))
+                    .child(flow_btn)
+                    .child(lfs_btn)
+                    .child(patch_btn)
+                    .child(archive_btn),
+            );
+        }
 
         // In-progress operation banner (Merge / Rebase / Cherry-pick / Revert / Bisect).
         let (operation, conflict_count, git_dir) = {
@@ -859,6 +1021,48 @@ impl RepoView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(banner_text),
                 );
+            if op_info.state == RepoOperationState::Bisecting {
+                banner = banner
+                    .child(
+                        Button::new("bisect-good")
+                            .primary()
+                            .compact()
+                            .label("Good")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.run_simple_op("Bisect Good", cx, |runner, root| {
+                                    bisect::bisect_good(&runner, &root, None)
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("bisect-bad")
+                            .outline()
+                            .compact()
+                            .label("Bad")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.run_simple_op("Bisect Bad", cx, |runner, root| {
+                                    bisect::bisect_bad(&runner, &root, None)
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("bisect-skip")
+                            .outline()
+                            .compact()
+                            .label("Skip")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.run_simple_op("Bisect Skip", cx, |runner, root| {
+                                    bisect::bisect_skip(&runner, &root, None)
+                                        .map(|_| ())
+                                        .map_err(|e| e.to_string())
+                                });
+                            })),
+                    );
+            }
             if supports_continue {
                 banner = banner.child(
                     Button::new("op-continue")
@@ -967,59 +1171,139 @@ impl RepoView {
         let border = theme.border;
         let fg = theme.foreground;
 
-        let dirty = self.repo.read(cx).status.total_changes();
-        let graph_label = format!("提交图 ({})", self.repo.read(cx).commits.len());
+        let (dirty, commits_len, has_more) = {
+            let repo = self.repo.read(cx);
+            (
+                repo.status.total_changes(),
+                repo.commits.len(),
+                repo.next_cursor.is_some(),
+            )
+        };
+        let primary = theme.primary;
+        let muted_fg = theme.muted_foreground;
+        let graph_label = if has_more {
+            format!("提交图 ({commits_len}+)")
+        } else {
+            format!("提交图 ({commits_len})")
+        };
         let changes_label = if dirty > 0 {
-            format!("工作区变更 ({dirty})")
+            format!("变更 ({dirty})")
         } else {
-            "工作区变更".to_string()
+            "变更".to_string()
         };
-        let graph_btn = if self.center_mode == CenterMode::Graph {
-            Button::new("center-mode-graph")
-                .primary()
-                .label(graph_label)
-        } else {
-            Button::new("center-mode-graph").ghost().label(graph_label)
-        };
-        let changes_btn = if self.center_mode == CenterMode::Changes {
-            Button::new("center-mode-changes")
-                .primary()
-                .label(changes_label)
-        } else {
-            Button::new("center-mode-changes")
-                .ghost()
-                .label(changes_label)
-        };
-
-        let reflog_btn = if self.center_mode == CenterMode::Reflog {
-            Button::new("center-mode-reflog").primary().label("Reflog")
-        } else {
-            Button::new("center-mode-reflog").ghost().label("Reflog")
-        };
+        let filter_active = self.filter_open || self.filter_results.is_some();
 
         let header = h_flex()
             .w_full()
             .px_2()
-            .py_1()
             .gap_1()
             .items_center()
             .border_b_1()
             .border_color(border)
-            .child(graph_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.set_center_mode(CenterMode::Graph, cx);
-            })))
-            .child(changes_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.set_center_mode(CenterMode::Changes, cx);
-            })))
-            .child(reflog_btn.on_click(cx.listener(|this, _, _window, cx| {
-                this.set_center_mode(CenterMode::Reflog, cx);
-            })))
-            .child(div().flex_1());
+            .child(
+                widgets::underline_tab(
+                    "center-mode-graph",
+                    graph_label,
+                    self.center_mode == CenterMode::Graph,
+                    primary,
+                    fg,
+                    muted_fg,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.set_center_mode(CenterMode::Graph, cx);
+                })),
+            )
+            .child(
+                widgets::underline_tab(
+                    "center-mode-changes",
+                    changes_label,
+                    self.center_mode == CenterMode::Changes,
+                    primary,
+                    fg,
+                    muted_fg,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.set_center_mode(CenterMode::Changes, cx);
+                })),
+            )
+            .child(
+                widgets::underline_tab(
+                    "center-mode-reflog",
+                    "Reflog",
+                    self.center_mode == CenterMode::Reflog,
+                    primary,
+                    fg,
+                    muted_fg,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.set_center_mode(CenterMode::Reflog, cx);
+                })),
+            )
+            .child(
+                widgets::underline_tab(
+                    "center-mode-stats",
+                    "统计",
+                    self.center_mode == CenterMode::Stats,
+                    primary,
+                    fg,
+                    muted_fg,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.set_center_mode(CenterMode::Stats, cx);
+                })),
+            )
+            .when(self.merge_view.is_some(), |row| {
+                row.child(
+                    widgets::underline_tab(
+                        "center-mode-merge",
+                        "三方合并",
+                        self.center_mode == CenterMode::Merge,
+                        primary,
+                        fg,
+                        muted_fg,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.set_center_mode(CenterMode::Merge, cx);
+                    })),
+                )
+            })
+            .when(self.rebase_state.is_some(), |row| {
+                row.child(
+                    widgets::underline_tab(
+                        "center-mode-irb",
+                        "交互 Rebase",
+                        self.center_mode == CenterMode::InteractiveRebase,
+                        primary,
+                        fg,
+                        muted_fg,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.set_center_mode(CenterMode::InteractiveRebase, cx);
+                    })),
+                )
+            })
+            .child(div().flex_1())
+            .when(self.center_mode == CenterMode::Graph, |row| {
+                let btn = if filter_active {
+                    Button::new(format!("center-filter-toggle:{}", self.id)).outline()
+                } else {
+                    Button::new(format!("center-filter-toggle:{}", self.id)).ghost()
+                };
+                row.child(btn.compact().label("筛选").on_click(cx.listener(
+                    |this, _, _window, cx| {
+                        this.filter_open = !this.filter_open;
+                        cx.notify();
+                    },
+                )))
+            });
 
         let body = match self.center_mode {
             CenterMode::Graph => self.render_graph(cx),
             CenterMode::Changes => self.render_changes(cx),
             CenterMode::Reflog => self.render_reflog(cx),
+            CenterMode::Stats => self.render_stats_view(cx),
+            CenterMode::Merge => self.render_merge_view(cx),
+            CenterMode::InteractiveRebase => self.render_interactive_rebase(cx),
         };
 
         v_flex()
@@ -1050,14 +1334,14 @@ impl Render for RepoView {
                     h_resizable(("repo-panes", self.id))
                         .child(
                             resizable_panel()
-                                .size(px(248.))
-                                .size_range(px(160.)..px(420.))
+                                .size(px(268.))
+                                .size_range(px(180.)..px(420.))
                                 .child(self.render_sidebar(cx)),
                         )
                         .child(resizable_panel().child(self.render_center(cx)))
                         .child(
                             resizable_panel()
-                                .size(px(470.))
+                                .size(px(480.))
                                 .size_range(px(300.)..px(900.))
                                 .child(self.render_inspector(cx)),
                         ),
@@ -1083,6 +1367,22 @@ impl RepoView {
             + Send
             + 'static,
     {
+        self.run_simple_op_scoped(label, RefreshScope::ALL, cx, task);
+    }
+
+    /// Run a blocking Git operation on the background executor, then refresh
+    /// only the specified `scope`.
+    pub fn run_simple_op_scoped<F>(
+        &mut self,
+        label: &str,
+        scope: RefreshScope,
+        cx: &mut Context<Self>,
+        task: F,
+    ) where
+        F: FnOnce(Arc<corallum_core::cli::CliRunner>, std::path::PathBuf) -> Result<(), String>
+            + Send
+            + 'static,
+    {
         if self.busy_label.is_some() {
             return;
         }
@@ -1103,8 +1403,7 @@ impl RepoView {
                     Ok(()) => this.notice = Some((format!("{label_owned} 成功"), false)),
                     Err(err) => this.notice = Some((format!("{label_owned} 失败：{err}"), true)),
                 }
-                this.repo
-                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                this.repo.update(cx, |repo, cx| repo.refresh(scope, cx));
                 cx.notify();
             });
         })
@@ -1212,6 +1511,42 @@ impl RepoView {
         })
         .detach();
     }
+}
+
+/// Parse a `FileDiff`'s raw unified patch into `gpui-component` `DiffFile`s
+/// off the UI thread.
+fn parse_diff_in_background(
+    file_diff: FileDiff,
+) -> (FileDiff, Vec<gpui_kit::component::diff::DiffFile>, DiffMeta) {
+    use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
+
+    let mut parse_error = None;
+    let files: Vec<DiffFile> = if file_diff.is_binary || file_diff.raw_patch.trim().is_empty() {
+        Vec::new()
+    } else {
+        match DiffFile::parse_with(
+            &file_diff.raw_patch,
+            DiffParseOptions::new().truncated_hunks(file_diff.is_truncated),
+        ) {
+            Ok(files) => files,
+            Err(err) => {
+                parse_error = Some(err.to_string());
+                Vec::new()
+            }
+        }
+    };
+    let is_empty = files.is_empty() && parse_error.is_none() && !file_diff.is_binary;
+    let meta = DiffMeta {
+        path: file_diff.display_path(),
+        status: file_diff.status,
+        is_binary: file_diff.is_binary,
+        is_truncated: file_diff.is_truncated,
+        additions: file_diff.additions(),
+        deletions: file_diff.deletions(),
+        is_empty,
+        parse_error,
+    };
+    (file_diff, files, meta)
 }
 
 /// Format a [`GitProgress`](corallum_core::cli::GitProgress) for inline display.

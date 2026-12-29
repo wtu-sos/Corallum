@@ -11,6 +11,7 @@ name = "corallum"
 path = "src/main.rs"
 
 [dependencies]
+corallum-core.workspace = true
 corallum-platform.workspace = true
 corallum-ui.workspace = true
 

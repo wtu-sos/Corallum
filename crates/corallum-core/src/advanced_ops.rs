@@ -301,6 +301,16 @@ pub fn mark_resolved(runner: &CliRunner, repo_path: &Path, path: &str) -> Result
     Ok(())
 }
 
+/// Resolve a Modify/Delete (`UD` / `DU`) conflict by accepting deletion
+/// (`git rm -- <path>`).
+pub fn accept_delete(runner: &CliRunner, repo_path: &Path, path: &str) -> Result<(), CliError> {
+    runner.run(CliRequest::write(
+        repo_path.to_path_buf(),
+        ["rm", "-f", "--", path],
+    ))?;
+    Ok(())
+}
+
 fn run_pausable_op(
     runner: &CliRunner,
     repo_path: &Path,

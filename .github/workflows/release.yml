@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb1-dev libvulkan-dev pkg-config
+      - name: Run tests
+        run: cargo test --workspace
+      - name: Build release binary
+        run: cargo build --release --bin corallum
+      - name: Package Windows Portable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if (-not $ver -or $ver -eq 'main') { $ver = '0.1.0' }
+          ./installer/windows/package-portable.ps1 -Version $ver
+      - name: Package macOS Bundle
+        if: runner.os == 'macOS'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ./installer/macos/bundle.sh "${VER:-0.1.0}"
+      - name: Package Linux Tarball
+        if: runner.os == 'Linux'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          ./installer/linux/package.sh "${VER:-0.1.0}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corallum-${{ matrix.target }}
+          path: dist/*
