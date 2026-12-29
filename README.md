@@ -105,4 +105,4 @@ cargo test --workspace
 
 ## 许可证
 
-MIT OR Apache-2.0
+[Apache License 2.0](LICENSE)
