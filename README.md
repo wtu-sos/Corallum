@@ -1,5 +1,7 @@
 # Corallum
 
+<img src="assets/icon.svg" alt="Corallum icon" width="120" align="right">
+
 > 基于 **Rust + GPUI + gix (gitoxide) + git CLI** 构建的现代原生桌面 Git 客户端 —— Windows 优先，提供多仓库与 Workspace 体验。
 
 **Corallum** 源自拉丁语，意为“珊瑚群体 / 珊瑚骨骼”。珊瑚靠出芽分枝长成群体：每一枝都是一次分叉（branch），整片珊瑚群则是多仓库协同（Workspace）。Corallum 希望在保持原生级启动与渲染性能的前提下，覆盖 **Git Extensions ~95% 的 Git 能力**，并提供超越 **Fork** 的多仓库与 Workspace 体验。
@@ -39,6 +41,7 @@ Corallum/
 │   ├── corallum-workspace/  # Workspace 模型、Recent 列表、.gitworkspace、文件监听与后台刷新
 │   ├── corallum-ui/         # GPUI + gpui-component 视图、Entity 状态、自绘组件
 │   └── corallum-app/        # 二进制入口（GUI 启动与命令行参数处理）
+├── assets/                  # 应用图标（SVG 源文件、多尺寸 PNG、Windows ICO）
 ├── docs/                    # 架构、可行性、技术深潜、路线图与实测记录
 ├── openspec/                # 规格驱动（spec-driven）变更与规格文档
 └── Cargo.toml               # Cargo Workspace 根
