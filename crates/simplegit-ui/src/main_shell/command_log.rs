@@ -1,0 +1,211 @@
+//! Collapsible bottom Command Log drawer showing `CliRunner` audit records.
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use simplegit_core::cli::{CommandMode, CommandRecord};
+
+use super::MainShell;
+use crate::app_state::AppState;
+use crate::widgets;
+
+impl MainShell {
+    pub(super) fn render_command_log(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let primary_fg = theme.primary_foreground;
+        let success = theme.success;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let mono = theme.mono_font_family.clone();
+
+        let records: Vec<CommandRecord> = AppState::runner(cx).records();
+        let total = records.len();
+        let errors_only = self.log_errors_only;
+        let filtered: Vec<&CommandRecord> = records
+            .iter()
+            .filter(|record| !errors_only || record.exit_code != Some(0) || record.cancelled)
+            .collect();
+
+        let mut header = h_flex()
+            .w_full()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("log-toggle")
+                    .ghost()
+                    .compact()
+                    .label(if self.log_expanded { "▾" } else { "▸" })
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.log_expanded = !this.log_expanded;
+                        cx.notify();
+                    })),
+            )
+            .child(widgets::section_title(
+                format!("命令日志 ({total})"),
+                muted_fg,
+            ));
+        if errors_only {
+            header = header.child(widgets::chip("仅看错误", warning, primary_fg));
+        }
+        header = header
+            .child(div().flex_1())
+            .child(
+                Button::new("log-errors-only")
+                    .ghost()
+                    .compact()
+                    .label(if errors_only {
+                        "显示全部"
+                    } else {
+                        "仅看错误"
+                    })
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.log_errors_only = !this.log_errors_only;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("log-clear")
+                    .ghost()
+                    .compact()
+                    .label("清空")
+                    .on_click(cx.listener(|_this, _, _window, cx| {
+                        AppState::runner(cx).clear_records();
+                        cx.notify();
+                    })),
+            );
+
+        let mut container = v_flex()
+            .w_full()
+            .border_t_1()
+            .border_color(border)
+            .bg(muted.opacity(0.18))
+            .child(header);
+
+        if self.log_expanded {
+            let mut list = v_flex().gap_1().px_3().py_2();
+            if filtered.is_empty() {
+                list = list.child(div().text_xs().text_color(muted_fg).child(if total == 0 {
+                    "暂无命令记录。打开仓库或执行 Git 操作后，命令会记录在这里。"
+                } else {
+                    "没有失败的命令。"
+                }));
+            }
+            for record in filtered.iter().rev().take(50) {
+                list = list.child(render_record_row(
+                    record, &mono, muted, muted_fg, primary, primary_fg, success, danger,
+                ));
+            }
+            container = container.child(
+                div()
+                    .id("command-log-scroll")
+                    .w_full()
+                    .max_h(px(210.))
+                    .overflow_y_scroll()
+                    .child(list),
+            );
+        }
+        container.into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_record_row(
+    record: &CommandRecord,
+    mono: &SharedString,
+    muted: Hsla,
+    muted_fg: Hsla,
+    primary: Hsla,
+    primary_fg: Hsla,
+    success: Hsla,
+    danger: Hsla,
+) -> AnyElement {
+    let (mode_label, mode_bg) = match record.mode {
+        CommandMode::Read => ("READ", primary),
+        CommandMode::Write => ("WRITE", success),
+    };
+    let ok = record.exit_code == Some(0) && !record.cancelled;
+    let status = if record.cancelled {
+        "cancelled".to_string()
+    } else {
+        match record.exit_code {
+            Some(code) => format!("exit {code}"),
+            None => "no exit code".to_string(),
+        }
+    };
+    let command_line = format!("git {}", record.args.join(" "));
+    let copy_target = command_line.clone();
+
+    let mut row = v_flex()
+        .w_full()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(muted.opacity(0.35))
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(widgets::chip(mode_label, mode_bg, primary_fg))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .child(command_line),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if ok { success } else { danger })
+                        .child(status),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(format!("{} ms", record.duration_ms)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .max_w(px(220.))
+                        .truncate()
+                        .child(record.repo_path.display().to_string()),
+                )
+                .child(
+                    Button::new(format!("log-copy:{}", record.id))
+                        .ghost()
+                        .compact()
+                        .label("复制")
+                        .on_click(move |_, _window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_target.clone()));
+                        }),
+                ),
+        );
+    if !ok && !record.stderr_summary.is_empty() {
+        row = row.child(
+            div().text_xs().text_color(danger).truncate().child(
+                record
+                    .stderr_summary
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            ),
+        );
+    }
+    row.into_any_element()
+}

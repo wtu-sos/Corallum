@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/simplegit-platform",
+    "crates/simplegit-core",
+    "crates/simplegit-workspace",
+    "crates/simplegit-ui",
+    "crates/simplegit-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+
+[workspace.dependencies]
+simplegit-platform = { path = "crates/simplegit-platform" }
+simplegit-core = { path = "crates/simplegit-core" }
+simplegit-workspace = { path = "crates/simplegit-workspace" }
+simplegit-ui = { path = "crates/simplegit-ui" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+directories = "6"
+# `parallel` is required so `gix::ThreadSafeRepository` is `Send + Sync`.
+gix = { version = "0.91", default-features = false, features = ["sha1", "parallel"] }
+notify = "9"
+tempfile = "3"
+
+# GPUI Kit 1.2.0 pins gpui =0.3.0, gpui-base 1.2.0 and gpui-component 1.2.0.
+# `syntect` provides pure-Rust syntax highlighting for the diff viewer.
+gpui-kit = { version = "1.2.0", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+    "syntect",
+] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

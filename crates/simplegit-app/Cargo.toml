@@ -1,0 +1,18 @@
+[package]
+name = "simplegit-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "SimpleGit desktop application entry point"
+
+[[bin]]
+name = "simplegit"
+path = "src/main.rs"
+
+[dependencies]
+simplegit-platform.workspace = true
+simplegit-ui.workspace = true
+
+[lints]
+workspace = true

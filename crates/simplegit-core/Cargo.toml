@@ -1,0 +1,20 @@
+[package]
+name = "simplegit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Core Git engine for SimpleGit (gix read paths + unified git CLI runner)"
+
+[dependencies]
+simplegit-platform.workspace = true
+gix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

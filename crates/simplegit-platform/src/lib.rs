@@ -1,0 +1,206 @@
+//! Platform abstraction layer for SimpleGit.
+//!
+//! All operating-system specific behavior (config/cache directory lookup, path
+//! normalization, and background subprocess flags) is isolated behind
+//! [`PlatformServices`] so the rest of the workspace stays platform agnostic.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::WindowsPlatformServices;
+
+#[cfg(not(windows))]
+mod fallback;
+#[cfg(not(windows))]
+pub use fallback::FallbackPlatformServices;
+
+/// A terminal emulator executable discovered on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalProgram {
+    /// Human-readable terminal name (e.g. `Windows Terminal`).
+    pub name: String,
+    /// Absolute path or executable name of the terminal program.
+    pub program: PathBuf,
+}
+
+/// Errors returned by external platform actions.
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformError {
+    /// The target path does not exist on disk.
+    #[error("path does not exist: {}", .0.display())]
+    NotFound(PathBuf),
+    /// No supported terminal emulator is available.
+    #[error("no terminal emulator available: {0}")]
+    Unavailable(String),
+    /// Launching the external program failed.
+    #[error("failed to launch {program}: {source}")]
+    Launch {
+        /// Name or path of the program that failed to start.
+        program: String,
+        /// Underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Services that differ between operating systems.
+pub trait PlatformServices: Send + Sync {
+    /// Directory where user-visible configuration, `state.json` and workspace
+    /// files are stored.
+    fn config_dir(&self) -> PathBuf;
+
+    /// Directory for disposable caches.
+    fn cache_dir(&self) -> PathBuf;
+
+    /// Return an absolute, normalized path for display and for passing to
+    /// `git.exe` (on Windows this strips the `\\?\` extended-length prefix).
+    fn normalize_repo_path(&self, path: &Path) -> PathBuf;
+
+    /// Return a canonical lookup key for `path`, suitable for maps and
+    /// per-repository locks. On Windows this is case-insensitive and uses
+    /// backslash separators.
+    fn repo_path_key(&self, path: &Path) -> String;
+
+    /// Apply platform-specific flags so that the command runs without showing
+    /// a console window (and in its own background process group).
+    fn configure_background_command(&self, command: &mut Command);
+
+    /// Reveal `path` in the operating system file manager, selecting the item
+    /// when `path` is a file.
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), PlatformError>;
+
+    /// Detect the preferred installed terminal emulator, if any.
+    fn detect_terminal(&self) -> Option<TerminalProgram>;
+
+    /// Open a visible terminal window with `dir` as its working directory.
+    fn open_in_terminal(&self, dir: &Path) -> Result<(), PlatformError>;
+}
+
+/// Create the platform implementation for the current operating system.
+pub fn default_platform() -> Arc<dyn PlatformServices> {
+    #[cfg(windows)]
+    {
+        Arc::new(WindowsPlatformServices::default())
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(FallbackPlatformServices::default())
+    }
+}
+
+/// Look up an executable by name in the `PATH` environment variable.
+pub fn find_on_path(exe: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Strip a Windows extended-length path prefix (`\\?\`) when the path can be
+/// represented as an ordinary path.
+///
+/// * `\\?\D:\work\repo` becomes `D:\work\repo`
+/// * `\\?\UNC\server\share\repo` becomes `\\server\share\repo`
+///
+/// Paths without an extended-length prefix are returned unchanged. This helper
+/// is a no-op on non-Windows platforms where `\\?\` is not a special prefix.
+pub fn strip_extended_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.as_os_str().to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            // Only simplify verbatim disk paths (e.g. `D:\...`). Other device
+            // paths (like `\\?\Volume{...}`) must keep their prefix.
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Lexically normalize a path without touching the file system: makes it
+/// absolute against `base` (when relative) and resolves `.` / `..` segments.
+pub fn lexical_normalize(path: &Path, base: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    };
+
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_verbatim_disk_prefix() {
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\D:\git\SimpleGit")),
+            PathBuf::from(r"D:\git\SimpleGit")
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\C:\Users\dev\repo\target\app.exe")),
+            PathBuf::from(r"C:\Users\dev\repo\target\app.exe")
+        );
+    }
+
+    #[test]
+    fn strips_verbatim_unc_prefix() {
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+    }
+
+    #[test]
+    fn keeps_plain_paths_and_device_paths_unchanged() {
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"D:\git\SimpleGit")),
+            PathBuf::from(r"D:\git\SimpleGit")
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\Volume{1234}\repo")),
+            PathBuf::from(r"\\?\Volume{1234}\repo")
+        );
+    }
+
+    #[test]
+    fn lexical_normalize_resolves_relative_segments() {
+        let base = Path::new(r"D:\work");
+        assert_eq!(
+            lexical_normalize(Path::new(r"..\other\repo\."), base),
+            PathBuf::from(r"D:\other\repo")
+        );
+        assert_eq!(
+            lexical_normalize(Path::new(r"D:\a\b\..\c"), base),
+            PathBuf::from(r"D:\a\c")
+        );
+    }
+}

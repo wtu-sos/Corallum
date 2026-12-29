@@ -1,0 +1,379 @@
+//! Virtualized commit graph view with custom-painted lane canvas.
+//!
+//! Uses `gpui-component`'s `v_virtual_list` so only visible rows are built,
+//! and paints lanes, nodes and reference badges for each visible row.
+
+use std::rc::Rc;
+
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex, v_virtual_list};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use simplegit_core::gix_repo::{RefBadge, RefBadgeKind};
+use simplegit_core::graph::{EdgeKind, GraphRow};
+
+use super::{CenterMode, RepoView, format_timestamp};
+use crate::repo_entity::GRAPH_PREFETCH_THRESHOLD;
+use crate::widgets;
+
+/// Height of one commit row in pixels.
+const ROW_HEIGHT: f32 = 34.;
+/// Horizontal spacing per lane column in pixels.
+const LANE_WIDTH: f32 = 14.;
+
+fn lane_palette() -> [Hsla; 8] {
+    [
+        hsla(0.58, 0.78, 0.62, 1.0), // blue
+        hsla(0.40, 0.72, 0.47, 1.0), // green
+        hsla(0.08, 0.82, 0.55, 1.0), // orange
+        hsla(0.76, 0.52, 0.61, 1.0), // purple
+        hsla(0.00, 0.75, 0.60, 1.0), // red
+        hsla(0.48, 0.74, 0.42, 1.0), // teal
+        hsla(0.13, 0.82, 0.52, 1.0), // yellow
+        hsla(0.92, 0.64, 0.60, 1.0), // pink
+    ]
+}
+
+impl RepoView {
+    pub(super) fn render_graph(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted_fg = theme.muted_foreground;
+        let (commits_len, synthetic, graph_cols, loaded, loading) = {
+            let repo = self.repo.read(cx);
+            let graph_cols = repo
+                .graph
+                .rows()
+                .iter()
+                .map(|row| row.max_col as usize + 1)
+                .max()
+                .unwrap_or(1)
+                .clamp(2, 12);
+            (
+                repo.commits.len(),
+                !repo.status.is_clean(),
+                graph_cols,
+                repo.loaded_once,
+                repo.refreshing || repo.graph_loading,
+            )
+        };
+        let visible_len = commits_len + usize::from(synthetic);
+        if visible_len == 0 {
+            let message = if !loaded || loading {
+                "正在加载提交历史…"
+            } else {
+                "仓库暂无提交（或尚未选择仓库）"
+            };
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(div().text_sm().text_color(muted_fg).child(message))
+                .into_any_element();
+        }
+
+        let sizes: Rc<Vec<Size<Pixels>>> =
+            Rc::new(vec![size(px(900.), px(ROW_HEIGHT)); visible_len]);
+        let list = v_virtual_list(
+            cx.entity(),
+            ("commit-graph-list", self.id),
+            sizes,
+            move |this, range, _window, cx| this.render_graph_rows(range, graph_cols, cx),
+        );
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_graph_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        graph_cols: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let fg = theme.foreground;
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let primary_fg = theme.primary_foreground;
+        let success = theme.success;
+        let warning = theme.warning;
+        let mono = theme.mono_font_family.clone();
+        let palette = lane_palette();
+
+        let (commits_len, synthetic, _head_oid, status_counts) = {
+            let repo = self.repo.read(cx);
+            (
+                repo.commits.len(),
+                !repo.status.is_clean(),
+                repo.head_oid().map(str::to_string),
+                (
+                    repo.status.staged.len(),
+                    repo.status.unstaged.len(),
+                    repo.status.untracked.len(),
+                ),
+            )
+        };
+        let visible_len = commits_len + usize::from(synthetic);
+
+        if range.end + GRAPH_PREFETCH_THRESHOLD >= visible_len {
+            let repo = self.repo.clone();
+            repo.update(cx, |repo, cx| repo.load_more_commits(cx));
+        }
+
+        let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
+        for index in range {
+            if synthetic && index == 0 {
+                let (staged, unstaged, untracked) = status_counts;
+                let row = h_flex()
+                    .id(ElementId::from(format!("working-tree-row:{}", self.id)))
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(muted.opacity(0.35))
+                    .hover(|style| style.bg(muted.opacity(0.7)))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.center_mode = CenterMode::Changes;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(graph_cols as f32 * LANE_WIDTH))
+                            .flex()
+                            .justify_center()
+                            .child(div().size(px(8.)).rounded_full().bg(primary)),
+                    )
+                    .child(widgets::chip("工作区", primary, primary_fg))
+                    .child(div().text_sm().child(format!(
+                        "未提交的更改：已暂存 {staged} · 未暂存 {unstaged} · 未追踪 {untracked}"
+                    )))
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(muted_fg).child("点击查看变更 →"));
+                out.push(row.into_any_element());
+                continue;
+            }
+
+            let commit_idx = if synthetic { index - 1 } else { index };
+            let loaded = {
+                let repo = self.repo.read(cx);
+                match (
+                    repo.commits.get(commit_idx).cloned(),
+                    repo.graph.row(commit_idx).cloned(),
+                ) {
+                    (Some(commit), Some(graph_row)) => {
+                        let badges = repo.badges.get(&commit.id).cloned().unwrap_or_default();
+                        let is_head = repo.head_oid() == Some(commit.id.as_str());
+                        Some((commit, graph_row, badges, is_head))
+                    }
+                    _ => None,
+                }
+            };
+            let Some((commit, graph_row, badges, is_head)) = loaded else {
+                continue;
+            };
+            let selected = self.selected_commit.as_deref() == Some(commit.id.as_str());
+            let oid = commit.id.clone();
+
+            let mut row = h_flex()
+                .id(ElementId::from(format!(
+                    "commit-row:{:?}:{}",
+                    self.id, commit.id
+                )))
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(muted.opacity(0.5)))
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.select_commit(oid.clone(), cx);
+                    cx.notify();
+                }));
+            if selected {
+                row = row.bg(primary.opacity(0.12));
+            }
+            row = row
+                .child(render_lane_canvas(
+                    graph_row, is_head, graph_cols, palette, bg, fg,
+                ))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(primary)
+                        .child(commit.short_id.clone()),
+                );
+            for badge in badges.iter().take(3) {
+                row = row.child(render_badge(
+                    badge, primary, primary_fg, muted, muted_fg, success, warning,
+                ));
+            }
+            if badges.len() > 3 {
+                row = row.child(widgets::chip(
+                    format!("+{}", badges.len() - 3),
+                    muted,
+                    muted_fg,
+                ));
+            }
+            row = row
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(commit.summary.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(commit.author_name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(format_timestamp(commit.author_timestamp)),
+                );
+            out.push(row.into_any_element());
+        }
+        out
+    }
+}
+
+fn render_badge(
+    badge: &RefBadge,
+    primary: Hsla,
+    primary_fg: Hsla,
+    muted: Hsla,
+    muted_fg: Hsla,
+    success: Hsla,
+    warning: Hsla,
+) -> AnyElement {
+    let (label, bg, fg) = match badge.kind {
+        RefBadgeKind::Head => ("HEAD".to_string(), primary, primary_fg),
+        RefBadgeKind::LocalBranch => {
+            if badge.is_head {
+                (format!("HEAD → {}", badge.name), primary, primary_fg)
+            } else {
+                (badge.name.clone(), success.opacity(0.22), success)
+            }
+        }
+        RefBadgeKind::RemoteBranch => (badge.name.clone(), muted, muted_fg),
+        RefBadgeKind::Tag => (badge.name.clone(), warning.opacity(0.22), warning),
+    };
+    div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(bg)
+        .text_color(fg)
+        .text_xs()
+        .max_w(px(170.))
+        .truncate()
+        .child(label)
+        .into_any_element()
+}
+
+fn render_lane_canvas(
+    row: GraphRow,
+    is_head: bool,
+    cols: usize,
+    palette: [Hsla; 8],
+    bg: Hsla,
+    fg: Hsla,
+) -> impl IntoElement {
+    let width = px(cols as f32 * LANE_WIDTH);
+    canvas(
+        move |bounds, _window, _cx| (bounds, row, palette),
+        move |_bounds, (bounds, row, palette), window, _cx| {
+            let col_x = |col: u16| bounds.origin.x + px(col as f32 * LANE_WIDTH + LANE_WIDTH * 0.5);
+            let top = bounds.origin.y;
+            let mid = bounds.origin.y + bounds.size.height * 0.5;
+            let bottom = bounds.origin.y + bounds.size.height;
+            let color_of = |index: u8| {
+                palette
+                    .get(index as usize % palette.len())
+                    .copied()
+                    .unwrap_or(fg)
+            };
+
+            for edge in &row.edges {
+                let xf = col_x(edge.from_col);
+                let xt = col_x(edge.to_col);
+                let color = color_of(edge.color);
+                let mut builder = PathBuilder::stroke(px(2.));
+                match edge.kind {
+                    EdgeKind::PassThrough => {
+                        builder.move_to(point(xf, top));
+                        builder.line_to(point(xf, bottom));
+                    }
+                    EdgeKind::Incoming => {
+                        builder.move_to(point(xf, top));
+                        if edge.from_col == edge.to_col {
+                            builder.line_to(point(xt, mid));
+                        } else {
+                            let yq = top + (mid - top) * 0.5;
+                            builder.cubic_bezier_to(point(xt, mid), point(xf, yq), point(xt, yq));
+                        }
+                    }
+                    EdgeKind::Outgoing => {
+                        builder.move_to(point(xf, mid));
+                        if edge.from_col == edge.to_col {
+                            builder.line_to(point(xt, bottom));
+                        } else {
+                            let yq = mid + (bottom - mid) * 0.5;
+                            builder.cubic_bezier_to(
+                                point(xt, bottom),
+                                point(xf, yq),
+                                point(xt, yq),
+                            );
+                        }
+                    }
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+
+            let cx0 = col_x(row.node_col);
+            let color = color_of(row.node_color);
+            if is_head {
+                paint_disc(window, cx0, mid, px(7.5), color);
+                paint_disc(window, cx0, mid, px(5.4), bg);
+                paint_disc(window, cx0, mid, px(3.8), color);
+            } else if row.is_merge {
+                paint_disc(window, cx0, mid, px(5.5), color);
+                paint_disc(window, cx0, mid, px(3.0), bg);
+            } else {
+                paint_disc(window, cx0, mid, px(4.5), color);
+            }
+        },
+    )
+    .w(width)
+    .h(px(ROW_HEIGHT))
+}
+
+fn paint_disc(window: &mut Window, cx: Pixels, cy: Pixels, radius: Pixels, color: Hsla) {
+    let bounds = Bounds {
+        origin: point(cx - radius, cy - radius),
+        size: size(radius * 2., radius * 2.),
+    };
+    window.paint_quad(quad(
+        bounds,
+        Corners::all(radius),
+        color,
+        Edges::all(px(0.)),
+        hsla(0., 0., 0., 0.),
+        BorderStyle::Solid,
+    ));
+}
