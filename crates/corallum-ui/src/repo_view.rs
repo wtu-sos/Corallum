@@ -1,0 +1,896 @@
+//! Per-tab repository view: three-pane workbench (sidebar / center / inspector).
+//!
+//! Each tab owns a `RepoView` entity with its own selection, diff mode and
+//! draft commit message, while sharing the underlying [`RepoEntity`] across
+//! tabs and windows.
+
+mod changes;
+mod graph;
+mod inspector;
+mod sidebar;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{DiffMode, DiffState};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::{ActiveTheme as _, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use corallum_core::diff::{self, CommitFileChange, DiffOptions, FileDiff, FileDiffStatus};
+use corallum_core::gix_repo::{CommitDetail, CommitSummary};
+use corallum_core::ops;
+use corallum_workspace::RefreshScope;
+
+use crate::app_state::AppState;
+use crate::repo_entity::RepoEntity;
+use crate::widgets;
+
+static NEXT_VIEW_ID: AtomicUsize = AtomicUsize::new(1);
+
+/// Center pane mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CenterMode {
+    /// Commit graph with history list.
+    Graph,
+    /// Working tree changes (staged / unstaged / untracked) + commit composer.
+    Changes,
+}
+
+/// What file diff is currently shown in the inspector's diff viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSelection {
+    /// File changed by a specific commit.
+    Commit {
+        /// Commit OID.
+        commit_id: String,
+        /// Path relative to the repository root.
+        path: String,
+    },
+    /// Staged change of a working tree file.
+    Staged(String),
+    /// Unstaged change of a tracked working tree file.
+    Unstaged(String),
+    /// Untracked working tree file.
+    Untracked(String),
+}
+
+impl DiffSelection {
+    /// Selected file path.
+    pub fn path(&self) -> &str {
+        match self {
+            DiffSelection::Commit { path, .. }
+            | DiffSelection::Staged(path)
+            | DiffSelection::Unstaged(path)
+            | DiffSelection::Untracked(path) => path,
+        }
+    }
+
+    /// Whether this selection refers to the live working tree.
+    pub fn is_worktree(&self) -> bool {
+        !matches!(self, DiffSelection::Commit { .. })
+    }
+}
+
+/// Metadata about the diff currently loaded into the inspector viewer.
+#[derive(Debug, Clone)]
+pub struct DiffMeta {
+    pub path: String,
+    pub status: FileDiffStatus,
+    pub is_binary: bool,
+    pub is_truncated: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub is_empty: bool,
+    pub parse_error: Option<String>,
+}
+
+/// Per-tab repository workbench view.
+pub struct RepoView {
+    /// Unique view id (for element sizing keys).
+    id: usize,
+    /// Shared repository entity.
+    pub repo: Entity<RepoEntity>,
+    /// Current center mode.
+    pub center_mode: CenterMode,
+    /// Collapse state of sidebar sections.
+    pub sidebar_sections: sidebar::SidebarSections,
+    /// Selected commit OID (in graph view).
+    pub selected_commit: Option<String>,
+    /// Loaded details for [`selected_commit`](Self::selected_commit).
+    pub commit_detail: Option<CommitDetail>,
+    /// Changed files of the selected commit.
+    pub commit_changes: Vec<CommitFileChange>,
+    /// Whether commit details are loading.
+    pub detail_loading: bool,
+    detail_seq: u64,
+    /// Selected file for the diff inspector.
+    pub diff_selection: Option<DiffSelection>,
+    /// Virtualized diff state entity when a parseable patch is loaded.
+    pub diff_state: Option<Entity<DiffState>>,
+    /// Metadata about the currently loaded diff.
+    pub diff_meta: Option<DiffMeta>,
+    /// Raw parsed diff from `corallum-core`.
+    pub diff_raw: Option<FileDiff>,
+    /// Whether a diff request is in flight.
+    pub diff_loading: bool,
+    /// Error message from the last diff load.
+    pub diff_error: Option<String>,
+    diff_seq: u64,
+    /// Preferred diff layout (Unified / Split).
+    pub diff_mode: DiffMode,
+    /// Whether the current diff was loaded with `force_full`.
+    diff_force_full: bool,
+    /// Commit message composer.
+    pub message_input: Entity<TextareaState>,
+    /// Amend mode toggle for the composer.
+    pub amend_mode: bool,
+    /// Draft message saved when entering Amend mode so leaving restores it.
+    pre_amend_draft: Option<String>,
+    /// Recent commit messages for quick reuse.
+    pub message_history: Vec<String>,
+    /// Label of the operation currently running in this tab.
+    pub busy_label: Option<String>,
+    /// Streaming progress text (fetch/pull/push/clone).
+    pub progress: Option<String>,
+    /// Inline status notice: `(message, is_error)`.
+    pub notice: Option<(String, bool)>,
+    /// Last observed [`RepoEntity::revision`].
+    pub last_revision: u64,
+    _repo_sub: Subscription,
+}
+
+impl RepoView {
+    /// Create a view for `repo`.
+    pub fn new(repo: Entity<RepoEntity>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let message_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("提交信息（第一行为标题，空行后为详细说明）")
+        });
+        let history = {
+            let key = repo.read(cx).root.clone();
+            let platform = AppState::platform(cx);
+            AppState::get(cx)
+                .recent
+                .commit_messages(&platform.repo_path_key(&key))
+        };
+        let repo_sub = cx.observe(&repo, |this, _repo, cx| {
+            this.sync_with_repo(cx);
+            cx.notify();
+        });
+        let mut view = Self {
+            id: NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed),
+            repo,
+            center_mode: CenterMode::Graph,
+            sidebar_sections: sidebar::SidebarSections::default(),
+            selected_commit: None,
+            commit_detail: None,
+            commit_changes: Vec::new(),
+            detail_loading: false,
+            detail_seq: 0,
+            diff_selection: None,
+            diff_state: None,
+            diff_meta: None,
+            diff_raw: None,
+            diff_loading: false,
+            diff_error: None,
+            diff_seq: 0,
+            diff_mode: DiffMode::Unified,
+            diff_force_full: false,
+            message_input,
+            amend_mode: false,
+            pre_amend_draft: None,
+            message_history: history,
+            busy_label: None,
+            progress: None,
+            notice: None,
+            last_revision: 0,
+            _repo_sub: repo_sub,
+        };
+        view.sync_with_repo(cx);
+        view
+    }
+
+    /// React to a new [`RepoEntity::revision`]: refresh default selection and
+    /// worktree diffs as needed.
+    pub fn sync_with_repo(&mut self, cx: &mut Context<Self>) {
+        let (revision, head_oid, commits_len, has_selected) = {
+            let repo = self.repo.read(cx);
+            let has_selected = self
+                .selected_commit
+                .as_ref()
+                .is_some_and(|oid| repo.commits.iter().any(|commit| &commit.id == oid));
+            (
+                repo.revision,
+                repo.head_oid().map(str::to_string),
+                repo.commits.len(),
+                has_selected,
+            )
+        };
+        if revision == self.last_revision {
+            return;
+        }
+        self.last_revision = revision;
+
+        if !has_selected
+            && commits_len > 0
+            && let Some(oid) = head_oid
+                .clone()
+                .or_else(|| self.repo.read(cx).commits.first().map(|c| c.id.clone()))
+            && (self.selected_commit.as_deref() != Some(oid.as_str())
+                || self.commit_detail.is_none())
+        {
+            self.select_commit(oid, cx);
+        }
+
+        // Keep a worktree diff selection alive; reload it so edits appear live.
+        if let Some(selection) = self.diff_selection.clone()
+            && selection.is_worktree()
+        {
+            let still_present = {
+                let repo = self.repo.read(cx);
+                match &selection {
+                    DiffSelection::Staged(path) => {
+                        repo.status.staged.iter().any(|entry| &entry.path == path)
+                    }
+                    DiffSelection::Unstaged(path) => {
+                        repo.status.unstaged.iter().any(|entry| &entry.path == path)
+                    }
+                    DiffSelection::Untracked(path) => repo
+                        .status
+                        .untracked
+                        .iter()
+                        .any(|entry| &entry.path == path),
+                    DiffSelection::Commit { .. } => true,
+                }
+            };
+            if still_present {
+                self.load_diff(selection, self.diff_force_full, cx);
+            } else {
+                self.clear_diff();
+            }
+        }
+    }
+
+    /// Clear the currently shown diff.
+    pub fn clear_diff(&mut self) {
+        self.diff_selection = None;
+        self.diff_state = None;
+        self.diff_meta = None;
+        self.diff_raw = None;
+        self.diff_error = None;
+        self.diff_loading = false;
+        self.diff_seq = self.diff_seq.wrapping_add(1);
+    }
+
+    /// Select a commit in the graph and load its details and changed files.
+    pub fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        self.selected_commit = Some(oid.clone());
+        self.detail_seq = self.detail_seq.wrapping_add(1);
+        let seq = self.detail_seq;
+        self.commit_detail = None;
+        self.commit_changes.clear();
+        self.detail_loading = true;
+
+        if let Some(DiffSelection::Commit { commit_id, .. }) = &self.diff_selection
+            && commit_id != &oid
+        {
+            self.clear_diff();
+        }
+
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        let gix = Arc::clone(&self.repo.read(cx).gix);
+        cx.spawn(async move |this, cx| {
+            let oid_bg = oid.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let detail = gix
+                        .get_commit(&oid_bg)
+                        .map_err(|err| format!("读取提交详情失败：{err}"))?;
+                    let changes = diff::commit_changed_files(&runner, &root, &oid_bg)
+                        .map_err(|err| format!("读取提交文件列表失败：{err}"))?;
+                    Ok::<_, String>((detail, changes))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail_seq != seq {
+                    return;
+                }
+                this.detail_loading = false;
+                match result {
+                    Ok((detail, changes)) => {
+                        this.commit_detail = Some(detail);
+                        let first_path = changes
+                            .iter()
+                            .find(|change| {
+                                !matches!(change.status, FileDiffStatus::Renamed)
+                                    || change.additions > 0
+                                    || change.deletions > 0
+                            })
+                            .or_else(|| changes.first())
+                            .map(|change| change.path.clone());
+                        this.commit_changes = changes;
+                        if let Some(path) = first_path
+                            && this.diff_selection.is_none()
+                        {
+                            this.load_diff(
+                                DiffSelection::Commit {
+                                    commit_id: oid,
+                                    path,
+                                },
+                                false,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.notice = Some((err, true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load the diff for `selection` in the background and apply it.
+    pub fn load_diff(
+        &mut self,
+        selection: DiffSelection,
+        force_full: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_selection = Some(selection.clone());
+        self.diff_force_full = force_full;
+        self.diff_seq = self.diff_seq.wrapping_add(1);
+        let seq = self.diff_seq;
+        self.diff_loading = true;
+        self.diff_error = None;
+        self.diff_state = None;
+        self.diff_meta = None;
+        self.diff_raw = None;
+
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        let options = if force_full {
+            DiffOptions::force_full()
+        } else {
+            DiffOptions::new()
+        };
+        cx.spawn(async move |this, cx| {
+            let selection_bg = selection.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match selection_bg {
+                        DiffSelection::Commit { commit_id, path } => {
+                            diff::commit_file_diff(&runner, &root, &commit_id, &path, &options)
+                        }
+                        DiffSelection::Staged(path) => {
+                            diff::staged_file_diff(&runner, &root, &path, &options)
+                        }
+                        DiffSelection::Unstaged(path) => {
+                            diff::unstaged_file_diff(&runner, &root, &path, &options)
+                        }
+                        DiffSelection::Untracked(path) => {
+                            diff::untracked_file_diff(&root, &path, &options)
+                        }
+                    }
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.diff_seq != seq {
+                    return;
+                }
+                this.diff_loading = false;
+                match result {
+                    Ok(file_diff) => this.apply_loaded_diff(file_diff, cx),
+                    Err(err) => {
+                        this.diff_error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_loaded_diff(&mut self, file_diff: FileDiff, cx: &mut Context<Self>) {
+        use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
+
+        let mut parse_error = None;
+        let files: Vec<DiffFile> = if file_diff.is_binary || file_diff.raw_patch.trim().is_empty() {
+            Vec::new()
+        } else {
+            match DiffFile::parse_with(
+                &file_diff.raw_patch,
+                DiffParseOptions::new().truncated_hunks(file_diff.is_truncated),
+            ) {
+                Ok(files) => files,
+                Err(err) => {
+                    parse_error = Some(err.to_string());
+                    Vec::new()
+                }
+            }
+        };
+        let is_empty = files.is_empty() && parse_error.is_none() && !file_diff.is_binary;
+        let meta = DiffMeta {
+            path: file_diff.display_path(),
+            status: file_diff.status,
+            is_binary: file_diff.is_binary,
+            is_truncated: file_diff.is_truncated,
+            additions: file_diff.additions(),
+            deletions: file_diff.deletions(),
+            is_empty,
+            parse_error,
+        };
+
+        let state = if files.is_empty() {
+            None
+        } else {
+            let mode = self.diff_mode;
+            let state = cx.new(|cx| DiffState::new(files, cx));
+            if mode != DiffMode::Unified {
+                state.update(cx, |state, cx| state.set_mode(mode, cx));
+            }
+            Some(state)
+        };
+
+        self.diff_raw = Some(file_diff);
+        self.diff_meta = Some(meta);
+        self.diff_state = state;
+        self.diff_error = None;
+    }
+
+    /// Toggle between Unified and Split (side-by-side) diff layout.
+    pub fn toggle_diff_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.diff_mode {
+            DiffMode::Unified => DiffMode::Split,
+            DiffMode::Split => DiffMode::Unified,
+            _ => DiffMode::Unified,
+        };
+        self.diff_mode = next;
+        if let Some(state) = &self.diff_state {
+            state.update(cx, |state, cx| state.set_mode(next, cx));
+        }
+        cx.notify();
+    }
+
+    fn set_busy(&mut self, label: Option<&str>, cx: &mut Context<Self>) {
+        self.busy_label = label.map(str::to_string);
+        if label.is_none() {
+            self.progress = None;
+        }
+        cx.notify();
+    }
+
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let primary_fg = theme.primary_foreground;
+        let danger = theme.danger;
+
+        let (name, head_label, ahead, behind, dirty, error, loaded) = {
+            let repo = self.repo.read(cx);
+            (
+                repo.display_name(),
+                repo.head_label(),
+                repo.status.branch.ahead,
+                repo.status.branch.behind,
+                repo.status.total_changes(),
+                repo.last_error.clone(),
+                repo.loaded_once,
+            )
+        };
+        let busy = self.busy_label.is_some();
+        let refresh_btn = Button::new("repo-refresh")
+            .ghost()
+            .label(if busy { "同步中…" } else { "刷新" })
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.repo
+                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+            }));
+        let fetch_btn = Button::new("repo-fetch")
+            .ghost()
+            .label("Fetch")
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Fetch, cx)));
+        let pull_btn = Button::new("repo-pull")
+            .ghost()
+            .label("Pull")
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Pull, cx)));
+        let push_btn = Button::new("repo-push")
+            .ghost()
+            .label("Push")
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Push, cx)));
+        let reveal_btn = Button::new("repo-reveal")
+            .ghost()
+            .label("在资源管理器显示")
+            .on_click(cx.listener(|this, _, _window, cx| {
+                let root = this.repo.read(cx).root.clone();
+                let platform = AppState::platform(cx);
+                if let Err(err) = platform.reveal_in_file_manager(&root) {
+                    this.notice = Some((format!("打开资源管理器失败：{err}"), true));
+                }
+                cx.notify();
+            }));
+        let terminal_btn = Button::new("repo-terminal")
+            .ghost()
+            .label("打开终端")
+            .on_click(cx.listener(|this, _, _window, cx| {
+                let root = this.repo.read(cx).root.clone();
+                let platform = AppState::platform(cx);
+                if let Err(err) = platform.open_in_terminal(&root) {
+                    this.notice = Some((format!("打开终端失败：{err}"), true));
+                }
+                cx.notify();
+            }));
+
+        let mut bar = h_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .bg(muted.opacity(0.25))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(widgets::chip(head_label, primary, primary_fg));
+
+        if ahead > 0 || behind > 0 {
+            bar = bar.child(widgets::chip(
+                format!("⇡{ahead} ⇣{behind}"),
+                muted,
+                muted_fg,
+            ));
+        }
+        if dirty > 0 {
+            bar = bar.child(widgets::chip(format!("● {dirty} 变更"), muted, muted_fg));
+        }
+        if let Some(label) = &self.busy_label {
+            bar = bar.child(div().text_xs().text_color(muted_fg).child(label.clone()));
+        }
+        if let Some(progress) = &self.progress {
+            bar = bar.child(div().text_xs().text_color(muted_fg).child(progress.clone()));
+        }
+        bar = bar
+            .child(div().flex_1())
+            .child(refresh_btn)
+            .child(fetch_btn)
+            .child(pull_btn)
+            .child(push_btn)
+            .child(widgets::toolbar_divider(border))
+            .child(reveal_btn)
+            .child(terminal_btn);
+
+        let mut container = v_flex().w_full().child(bar);
+
+        if let Some(err) = error {
+            container = container.child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(danger)
+                            .child(format!("仓库刷新错误：{err}")),
+                    ),
+            );
+        }
+        if let Some((message, is_error)) = &self.notice {
+            let color = if *is_error { danger } else { theme.success };
+            let text = message.clone();
+            let dismiss = Button::new("repo-notice-dismiss")
+                .ghost()
+                .compact()
+                .label("×")
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.notice = None;
+                    cx.notify();
+                }));
+            container = container.child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().flex_1().text_xs().text_color(color).child(text))
+                    .child(dismiss),
+            );
+        }
+        if !loaded {
+            container = container.child(
+                h_flex().w_full().px_3().py_1().child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("正在读取仓库数据…"),
+                ),
+            );
+        }
+        container.into_any_element()
+    }
+
+    fn render_center(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let fg = theme.foreground;
+
+        let dirty = self.repo.read(cx).status.total_changes();
+        let graph_label = format!("提交图 ({})", self.repo.read(cx).commits.len());
+        let changes_label = if dirty > 0 {
+            format!("工作区变更 ({dirty})")
+        } else {
+            "工作区变更".to_string()
+        };
+        let graph_btn = if self.center_mode == CenterMode::Graph {
+            Button::new("center-mode-graph")
+                .primary()
+                .label(graph_label)
+        } else {
+            Button::new("center-mode-graph").ghost().label(graph_label)
+        };
+        let changes_btn = if self.center_mode == CenterMode::Changes {
+            Button::new("center-mode-changes")
+                .primary()
+                .label(changes_label)
+        } else {
+            Button::new("center-mode-changes")
+                .ghost()
+                .label(changes_label)
+        };
+
+        let header = h_flex()
+            .w_full()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(graph_btn.on_click(cx.listener(|this, _, _window, cx| {
+                this.center_mode = CenterMode::Graph;
+                cx.notify();
+            })))
+            .child(changes_btn.on_click(cx.listener(|this, _, _window, cx| {
+                this.center_mode = CenterMode::Changes;
+                cx.notify();
+            })))
+            .child(div().flex_1());
+
+        let body = match self.center_mode {
+            CenterMode::Graph => self.render_graph(cx),
+            CenterMode::Changes => self.render_changes(cx),
+        };
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .bg(cx.theme().background)
+            .text_color(fg)
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let fg = cx.theme().foreground;
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(bg)
+            .text_color(fg)
+            .child(self.render_toolbar(cx))
+            .child(
+                div().w_full().flex_1().min_h_0().child(
+                    h_resizable(("repo-panes", self.id))
+                        .child(
+                            resizable_panel()
+                                .size(px(248.))
+                                .size_range(px(160.)..px(420.))
+                                .child(self.render_sidebar(cx)),
+                        )
+                        .child(resizable_panel().child(self.render_center(cx)))
+                        .child(
+                            resizable_panel()
+                                .size(px(470.))
+                                .size_range(px(300.)..px(900.))
+                                .child(self.render_inspector(cx)),
+                        ),
+                ),
+            )
+    }
+}
+
+/// Remote synchronization operations triggered from the toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteOp {
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl RepoView {
+    /// Run a blocking Git operation on the background executor, then refresh
+    /// the whole repository and surface success/failure as an inline notice.
+    pub fn run_simple_op<F>(&mut self, label: &str, cx: &mut Context<Self>, task: F)
+    where
+        F: FnOnce(Arc<corallum_core::cli::CliRunner>, std::path::PathBuf) -> Result<(), String>
+            + Send
+            + 'static,
+    {
+        if self.busy_label.is_some() {
+            return;
+        }
+        self.set_busy(Some(&format!("{label} 中…")), cx);
+        self.notice = None;
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        let label_owned = label.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { task(runner, root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_label = None;
+                this.progress = None;
+                match result {
+                    Ok(()) => this.notice = Some((format!("{label_owned} 成功"), false)),
+                    Err(err) => this.notice = Some((format!("{label_owned} 失败：{err}"), true)),
+                }
+                this.repo
+                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_remote_op(&mut self, op: RemoteOp, cx: &mut Context<Self>) {
+        if self.busy_label.is_some() {
+            return;
+        }
+        let label = match op {
+            RemoteOp::Fetch => "Fetch",
+            RemoteOp::Pull => "Pull",
+            RemoteOp::Push => "Push",
+        };
+        self.set_busy(Some(&format!("{label} 中…")), cx);
+        self.notice = None;
+        self.progress = None;
+
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        let (progress_tx, progress_rx) = std::sync::mpsc::channel::<String>();
+        let progress_tx = Arc::new(std::sync::Mutex::new(progress_tx));
+
+        // Foreground poller drains progress lines sent from the stderr reader
+        // thread; it exits once the background task drops its sender.
+        cx.spawn(async move |this, cx| {
+            loop {
+                loop {
+                    match progress_rx.try_recv() {
+                        Ok(text) => {
+                            let keep_going = this
+                                .update(cx, |this, cx| {
+                                    if this.busy_label.is_none() {
+                                        return false;
+                                    }
+                                    this.progress = Some(text.clone());
+                                    cx.notify();
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if !keep_going {
+                                return;
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    }
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(40))
+                    .await;
+                if this.upgrade().is_none() {
+                    return;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let token = corallum_core::cli::CancellationToken::new();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let tx = Arc::clone(&progress_tx);
+                    let on_progress = move |update: corallum_core::cli::GitProgress| {
+                        let text = format_progress(&update);
+                        if let Ok(sender) = tx.lock() {
+                            let _ = sender.send(text);
+                        }
+                    };
+                    match op {
+                        RemoteOp::Fetch => {
+                            ops::fetch(&runner, &root, None, Some(&token), on_progress)
+                        }
+                        RemoteOp::Pull => {
+                            ops::pull(&runner, &root, None, Some(&token), on_progress)
+                        }
+                        RemoteOp::Push => {
+                            ops::push(&runner, &root, None, None, false, Some(&token), on_progress)
+                        }
+                    }
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_label = None;
+                this.progress = None;
+                match result {
+                    Ok(()) => {
+                        this.notice = Some((format!("{label} 成功"), false));
+                    }
+                    Err(err) => {
+                        this.notice = Some((format!("{label} 失败：{err}"), true));
+                    }
+                }
+                this.repo.update(cx, |repo, cx| {
+                    repo.refresh(
+                        RefreshScope::STATUS | RefreshScope::REFS | RefreshScope::GRAPH,
+                        cx,
+                    )
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// Format a [`GitProgress`](corallum_core::cli::GitProgress) for inline display.
+pub fn format_progress(update: &corallum_core::cli::GitProgress) -> String {
+    match update.percent {
+        Some(percent) => format!("{} {}%", update.phase, percent),
+        None => update.phase.clone(),
+    }
+}
+
+/// Format a commit timestamp (seconds since epoch) for graph rows.
+pub fn format_timestamp(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Short human-readable label for a commit summary author.
+pub fn commit_author(commit: &CommitSummary) -> String {
+    commit.author_name.clone()
+}

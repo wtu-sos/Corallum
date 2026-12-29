@@ -1,6 +1,6 @@
-# SimpleGit 开发路线图（M0 – M4）
+# Corallum 开发路线图（M0 – M4）
 
-本路线图采用**纵向切片、每阶段可真实自举日常使用**的交付节奏：每个里程碑结束时都产出可运行的 Windows 桌面版本，并用 SimpleGit 管理自身与真实多仓库项目。
+本路线图采用**纵向切片、每阶段可真实自举日常使用**的交付节奏：每个里程碑结束时都产出可运行的 Windows 桌面版本，并用 Corallum 管理自身与真实多仓库项目。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 核心交付项
 
-- 初始化 Git 仓库与 Cargo Workspace（`simplegit-core`、`simplegit-workspace`、`simplegit-platform`、`simplegit-ui`、`simplegit-app`）。
+- 初始化 Git 仓库与 Cargo Workspace（`corallum-core`、`corallum-workspace`、`corallum-platform`、`corallum-ui`、`corallum-app`）。
 - 锁定 `gpui` 与 `gpui-component` 兼容版本，验证 Windows 11 DirectX 11 编译与启动速度。
 - **Windows UI 关键冒烟验证**：
   - 中文与等宽混合字体清晰度、HiDPI（125%/150%/200%）缩放；
@@ -23,7 +23,7 @@
 ### 验收标准（DoD）
 
 - Windows 11 上可稳定运行空白多标签壳应用，中文 IME 输入正常，切换深浅主题正常。
-- `simplegit-core` 针对临时测试仓库的 `gix` + `CliRunner` 单元测试全部通过。
+- `corallum-core` 针对临时测试仓库的 `gix` + `CliRunner` 单元测试全部通过。
 
 ---
 
@@ -98,7 +98,7 @@
   - 冲突块一键采纳（Ours / Theirs / Both）、语法高亮、未解决冲突导航、一键保存并标记已解决。
   - 专门处理 Modify/Delete、二进制（含图片预览对比）、子模块指针冲突。
 - **可视化交互式 Rebase**：
-  - 自回调 IPC（`simplegit.exe --git-editor-ipc`）接管 `GIT_SEQUENCE_EDITOR` 与 `GIT_EDITOR`。
+  - 自回调 IPC（`corallum.exe --git-editor-ipc`）接管 `GIT_SEQUENCE_EDITOR` 与 `GIT_EDITOR`。
   - 拖拽重排提交、批量标记 `pick / reword / edit / squash / fixup / drop`、插入 `exec / break`、联动查看提交 Diff。
 - **Workspace 级高阶能力**：
   - **Workspace 总览仪表盘**：全仓库健康状态一屏纵览（分支、dirty、ahead/behind、冲突、stash、最近提交）与一键跳转。
@@ -111,11 +111,11 @@
   - Git LFS 封装（追踪规则、pull/fetch/prune、文件锁管理与缺失提示）。
   - GPG / SSH 签名提交与签名校验徽标。
   - 仓库统计面板（提交趋势、贡献者排行、活跃时段）。
-  - **Windows 资源管理器右键集成**（零提权 HKCU 注册表安装/卸载，支持一键在 SimpleGit 打开目录或查看文件历史）。
+  - **Windows 资源管理器右键集成**（零提权 HKCU 注册表安装/卸载，支持一键在 Corallum 打开目录或查看文件历史）。
 
 ### 验收标准（DoD）
 
-- 可完全脱离外部工具，在 SimpleGit 内完成多文件三方冲突解决与复杂交互式 Rebase（含 squash + reword + 中途冲突恢复）。
+- 可完全脱离外部工具，在 Corallum 内完成多文件三方冲突解决与复杂交互式 Rebase（含 squash + reword + 中途冲突恢复）。
 - 在 20+ 仓库的 Workspace 上执行“全部 Fetch”与跨仓库 `git grep`，界面全程响应流畅且异常仓库清晰聚合报告。
 
 ---
@@ -131,9 +131,9 @@
 - **代码托管平台集成**：
   - GitHub / GitLab / Gerrit / Bitbucket 轻量集成（优先复用 `gh` CLI 或 REST API）：在提交/分支旁显示 PR/MR 与 CI 状态徽标、一键创建/跳转 PR。
 - **IDE 协同扩展**：
-  - 配套 VS Code 扩展（TypeScript）：一键在 SimpleGit 中打开当前仓库、定位当前文件历史或当前行 Blame。
+  - 配套 VS Code 扩展（TypeScript）：一键在 Corallum 中打开当前仓库、定位当前文件历史或当前行 Blame。
 - **跨平台与分发**：
-  - Windows 安装包（MSI / NSIS / Winget manifest）与自动更新通道；按需求补齐 macOS / Linux 的 `simplegit-platform` 实现与打包。
+  - Windows 安装包（MSI / NSIS / Winget manifest）与自动更新通道；按需求补齐 macOS / Linux 的 `corallum-platform` 实现与打包。
 
 ---
 
@@ -144,5 +144,5 @@
 | `gpui` / `gpui-component` API 变动快或 Windows 下 IME/焦点细节有 Bug | 高 | M0 阶段优先做真实 Windows 冒烟验证并锁定版本；将 `gpui-component` 封装在薄适配层后，降低上游升级改造成本 |
 | 大型仓库（如游戏客户端/Monorepo）工作区构建事件风暴导致卡顿 | 高 | M1 即实现双通道监听 + 忽略目录预过滤 + 窗口失焦合并刷新；M2 严格执行 watcher 数量上限与 `--no-optional-locks` |
 | `gix` 与 `git.exe` 在 Windows 特殊配置下的行为细微不一致 | 中 | 明确只读高速路径与权威 CLI 路径边界，工作区状态与全部写操作统一信任 `git.exe`，为关键边界建真实仓库回归测试集 |
-| 行级暂存 / 交互式 Rebase / 三方冲突解决器的边界用例遗漏 | 高 | 将 Patch 合成器、Todo 解析器、3-Way 合并器全部沉淀在无 UI 的 `simplegit-core` 中，编写覆盖 CRLF/二进制/rename/modify-delete 的自动化集成测试 |
+| 行级暂存 / 交互式 Rebase / 三方冲突解决器的边界用例遗漏 | 高 | 将 Patch 合成器、Todo 解析器、3-Way 合并器全部沉淀在无 UI 的 `corallum-core` 中，编写覆盖 CRLF/二进制/rename/modify-delete 的自动化集成测试 |
 | Windows Defender 实时扫描导致频繁 spawn `git.exe` 变慢 | 中 | 高频点查（revwalk、tree、blob、refs）走进程内 `gix`；后台状态轮询先判文件 mtime 再决定是否启动 `git.exe`，尽量降低进程创建频次 |

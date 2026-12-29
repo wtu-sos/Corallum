@@ -1,11 +1,11 @@
-# SimpleGit 系统架构设计
+# Corallum 系统架构设计
 
 ## 1. 设计原则
 
-1. **核心与 UI 严格解耦**：`simplegit-core` 和 `simplegit-workspace` 不依赖 `gpui`，全部 Git 逻辑与多仓库编排可通过标准 `cargo test` 在无 GUI 环境下做单元与集成测试（针对真实临时 git 仓库）。
+1. **核心与 UI 严格解耦**：`corallum-core` 和 `corallum-workspace` 不依赖 `gpui`，全部 Git 逻辑与多仓库编排可通过标准 `cargo test` 在无 GUI 环境下做单元与集成测试（针对真实临时 git 仓库）。
 2. **读走 `gix` 提速，写与复杂语义走 `git CLI` 兜底**：以**语义正确性**为第一优先级，不在 Windows 特殊场景（`core.autocrlf`、`.gitignore` 复杂否定规则、submodule、LFS、worktree、sparse-checkout）上硬赌纯 Rust 重实现，确保与用户本机 `git.exe` 行为一致。
 3. **每仓库状态隔离 + 写操作串行化**：每个打开的仓库是独立的 `RepoEntity`，内部维护每仓库串行写队列与并发读池，彻底杜绝并发触发 `.git/index.lock` 冲突。
-4. **Windows 优先、核心跨平台**：所有平台相关逻辑收敛在 `simplegit-platform`，核心层和 UI 布局代码不散落 Win32 API 调用。
+4. **Windows 优先、核心跨平台**：所有平台相关逻辑收敛在 `corallum-platform`，核心层和 UI 布局代码不散落 Win32 API 调用。
 5. **通用控件复用，自研聚焦差异化**：依托 `gpui-component` 解决常规桌面应用基础设施，把工程预算集中投入到提交图、Diff 视图、三方冲突解决器、交互式 Rebase 与 Workspace 体验。
 
 ---
@@ -13,37 +13,37 @@
 ## 2. Cargo Workspace 与 Crate 划分
 
 ```text
-SimpleGit/
+Corallum/
 ├── Cargo.toml                      # Cargo workspace root（统一管理依赖版本与 profile）
 ├── docs/                           # 架构、可行性、深潜与路线图文档
 ├── assets/                         # 图标（SVG）、字体、默认主题、i18n 翻译文件
 └── crates/
-    ├── simplegit-core/             # Git 领域模型、gix 读取、CliRunner、Diff/Patch、Graph 算法、Conflict/Rebase 解析
-    ├── simplegit-workspace/        # Workspace 模型、Recent 列表、.gitworkspace 读写、Watcher 调度、批量操作、跨仓库搜索
-    ├── simplegit-platform/         # PlatformServices trait + Windows 实现（未来可扩展 macOS/Linux）
-    ├── simplegit-ui/               # GPUI + gpui-component 视图、Entity 状态、自绘组件、命令面板、主题、i18n
-    └── simplegit-app/              # 二进制入口（GUI 启动、命令行参数处理、--git-editor-ipc 辅助模式）
+    ├── corallum-core/             # Git 领域模型、gix 读取、CliRunner、Diff/Patch、Graph 算法、Conflict/Rebase 解析
+    ├── corallum-workspace/        # Workspace 模型、Recent 列表、.gitworkspace 读写、Watcher 调度、批量操作、跨仓库搜索
+    ├── corallum-platform/         # PlatformServices trait + Windows 实现（未来可扩展 macOS/Linux）
+    ├── corallum-ui/               # GPUI + gpui-component 视图、Entity 状态、自绘组件、命令面板、主题、i18n
+    └── corallum-app/              # 二进制入口（GUI 启动、命令行参数处理、--git-editor-ipc 辅助模式）
 ```
 
 ### Crate 依赖关系（严格单向无环）
 
 ```text
-                simplegit-app
+                corallum-app
                /      |      \
               v       v       v
-    simplegit-ui   simplegit-workspace
+    corallum-ui   corallum-workspace
           |   \       /    |
           |    v     v     |
-          | simplegit-core |
+          | corallum-core |
           v                v
-          simplegit-platform
+          corallum-platform
 ```
 
-- `simplegit-platform`：零业务逻辑，仅提供路径、进程创建选项、外部工具发现、IPC 通道封装、系统集成接口。
-- `simplegit-core`：依赖 `gix`、`imara-diff`、`serde`、`thiserror`、`tokio`（或轻量化异步执行器桥接），依赖 `simplegit-platform` 的进程启动与 IPC 原语。
-- `simplegit-workspace`：依赖 `simplegit-core`、`simplegit-platform`、`notify`、`notify-debouncer-mini`。
-- `simplegit-ui`：依赖 `gpui`、`gpui-component`、`tree-sitter`、`simplegit-core`、`simplegit-workspace`、`simplegit-platform`。
-- `simplegit-app`：极薄壳层，组装平台实现、解析启动参数（如右键打开仓库路径，或作为 `GIT_SEQUENCE_EDITOR` 被 `git.exe` 回调时直接走 IPC 通道而不启动主 GUI 窗口）。
+- `corallum-platform`：零业务逻辑，仅提供路径、进程创建选项、外部工具发现、IPC 通道封装、系统集成接口。
+- `corallum-core`：依赖 `gix`、`imara-diff`、`serde`、`thiserror`、`tokio`（或轻量化异步执行器桥接），依赖 `corallum-platform` 的进程启动与 IPC 原语。
+- `corallum-workspace`：依赖 `corallum-core`、`corallum-platform`、`notify`、`notify-debouncer-mini`。
+- `corallum-ui`：依赖 `gpui`、`gpui-component`、`tree-sitter`、`corallum-core`、`corallum-workspace`、`corallum-platform`。
+- `corallum-app`：极薄壳层，组装平台实现、解析启动参数（如右键打开仓库路径，或作为 `GIT_SEQUENCE_EDITOR` 被 `git.exe` 回调时直接走 IPC 通道而不启动主 GUI 窗口）。
 
 > **依赖版本说明**：`gpui` 与 `gpui-component` 版本耦合紧密，具体版本在 **M0 阶段**初始化 Cargo workspace 时统一拉取并锁定（`Cargo.lock` 入库），本文档不硬编码未经实测的 crate 版本号。
 
@@ -68,7 +68,7 @@ SimpleGit/
 
 ### 3.2 `CliRunner` 统一执行器设计
 
-所有 `git.exe` 调用必须经过 `simplegit-core::cli::CliRunner`，禁止业务代码直接 `std::process::Command::new("git")`：
+所有 `git.exe` 调用必须经过 `corallum-core::cli::CliRunner`，禁止业务代码直接 `std::process::Command::new("git")`：
 
 1. **统一安全与编码参数**：
    - 强制注入 `-c core.quotepath=false -c i18n.logOutputEncoding=utf-8 -c color.ui=never`（确保中文文件名与提交信息不被八进制转义）。
@@ -176,10 +176,10 @@ pub struct RepoBadgeSummary {
 
 ### 5.2 本地配置目录（基于 `directories::ProjectDirs`）
 
-Windows 默认路径 `%APPDATA%\SimpleGit\`（macOS `~/Library/Application Support/SimpleGit/`，Linux `~/.config/simplegit/`）：
+Windows 默认路径 `%APPDATA%\Corallum\`（macOS `~/Library/Application Support/Corallum/`，Linux `~/.config/corallum/`）：
 
 ```text
-%APPDATA%\SimpleGit\
+%APPDATA%\Corallum\
 ├── config.toml                  # 用户显式配置（可手动编辑、可备份）
 ├── state.json                   # 运行态持久化（窗口位置、已打开标签、Recent 列表、当前 Workspace）
 └── workspaces/
@@ -226,7 +226,7 @@ Windows 默认路径 `%APPDATA%\SimpleGit\`（macOS `~/Library/Application Suppo
 
 ---
 
-## 6. 平台抽象层设计（`simplegit-platform`）
+## 6. 平台抽象层设计（`corallum-platform`）
 
 ```rust
 pub trait PlatformServices: Send + Sync {
@@ -259,7 +259,7 @@ pub trait PlatformServices: Send + Sync {
 
 ### Windows 首发重点适配项
 
-- **零管理员权限右键集成**：优先写入 `HKCU\Software\Classes\Directory\Background\shell\SimpleGit`、`Directory\shell\SimpleGit` 与 `*\shell\SimpleGit`（仅当前用户生效，安装/卸载无需 UAC 提权）；M3 后期可评估打包 MSIX / Sparse Package 以直接展示在 Win11 一级右键菜单。
+- **零管理员权限右键集成**：优先写入 `HKCU\Software\Classes\Directory\Background\shell\Corallum`、`Directory\shell\Corallum` 与 `*\shell\Corallum`（仅当前用户生效，安装/卸载无需 UAC 提权）；M3 后期可评估打包 MSIX / Sparse Package 以直接展示在 Win11 一级右键菜单。
 - **内置工具自动发现**：扫描 `PATH`、常见安装目录与注册表，开箱识别 Git for Windows、Windows Terminal、PowerShell 7/5.1、Git Bash、VS Code、Cursor、Visual Studio、Beyond Compare、KDiff3、WinMerge、P4Merge。
 - **Windows 路径与编码陷阱防护**：
   - 统一处理 `git.exe` 返回的正斜杠路径与 Windows 反斜杠路径转换。
@@ -274,7 +274,7 @@ pub trait PlatformServices: Send + Sync {
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ [SimpleGit]  Workspace: [游戏项目 ▾]  [总览]   [client ×][server ×][+]  🔍 Ctrl+P │
+│ [Corallum]  Workspace: [游戏项目 ▾]  [总览]   [client ×][server ×][+]  🔍 Ctrl+P │
 ├─────────────────┬───────────────────────────────────────────────────────┤
 │ Repositories    │ [!] Rebase 进行中 (3/7)  [继续] [跳过] [中止]          │
 │ 🔍 过滤仓库      ├─────────────────────────────┬─────────────────────────┤
@@ -306,7 +306,7 @@ pub trait PlatformServices: Send + Sync {
 
 ### 7.3 面向 M4 的前置扩展点（Plugin Seams）
 
-为了避免 M4 引入插件系统时推倒重来，从 M1 起在 `simplegit-ui` 与 `simplegit-core` 内部统一遵守三条扩展边界：
+为了避免 M4 引入插件系统时推倒重来，从 M1 起在 `corallum-ui` 与 `corallum-core` 内部统一遵守三条扩展边界：
 
 1. **Command Registry**：所有菜单项、工具栏按钮、快捷键、命令面板条目和用户自定义脚本统一注册为 `CommandDescriptor { id, title, category, when_clause, shortcut, handler }`。未来插件只需向 Registry 注入命令，即可自动出现在命令面板与右键菜单。
 2. **Typed Event Bus**：仓库生命周期事件（`RepoOpened`, `CommitCreated`, `RefsChanged`, `BranchCheckedOut`, `OperationFailed`）统一通过发布/订阅广播，未来插件可订阅事件执行自动化检查或通知。

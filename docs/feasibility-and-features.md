@@ -2,10 +2,10 @@
 
 ## 总结结论
 
-- **Git 能力几乎 100% 可覆盖**：全部写操作与复杂读路径均由 `git CLI` 兜底，高频读路径由 `gix` 加速；Git 本身能做到的能力，SimpleGit 都可以提供。
+- **Git 能力几乎 100% 可覆盖**：全部写操作与复杂读路径均由 `git CLI` 兜底，高频读路径由 `gix` 加速；Git 本身能做到的能力，Corallum 都可以提供。
 - **唯二无法原样复刻的项**：**.NET 插件体系**与 **Visual Studio 插件**（平台运行时绑定），分别以 **内置能力 + WASM/外部进程插件体系** 与 **VS Code 扩展 / IDE 外部工具集成** 替代。
 - **真正的工作量瓶颈不在可行性，而在三大自绘/交互工程大头**：提交图渲染、可视化交互式 Rebase、内置三方冲突解决器；以及 Windows 平台细节打磨（IME、中文/等宽字体、CRLF、长路径、Shell 集成）。
-- **多仓库 + Workspace**：直接做成 **Fork 的超集**（Fork 提供 Repository Manager、多标签、多窗口与 Quick Launch，SimpleGit 在此基础上增加命名 Workspace、`.gitworkspace` 团队共享文件、总览仪表盘、批量 fetch/pull 与跨仓库 grep）。
+- **多仓库 + Workspace**：直接做成 **Fork 的超集**（Fork 提供 Repository Manager、多标签、多窗口与 Quick Launch，Corallum 在此基础上增加命名 Workspace、`.gitworkspace` 团队共享文件、总览仪表盘、批量 fetch/pull 与跨仓库 grep）。
 
 ---
 
@@ -19,7 +19,7 @@
 | 任意版本浏览文件树 / 打开文件 | ✅ 可行 | 易 | M2 | `gix` 遍历 commit tree 与读取 blob，支持预览、语法高亮与导出到临时文件用外部编辑器打开 |
 | 工作区状态 + 提交 / Amend | ✅ 可行 | 易-中 | M1 | 状态读取（`git status --porcelain=v2 -z -uall` 保证与 git 语义 100% 一致，含重命名/冲突/子模块状态）；支持 commit message 模板与 history |
 | 行级 / hunk 级暂存、取消暂存、丢弃 | ✅ 可行 | 中 | M2 | 解析 diff hunk → 精确重算头行号并生成 patch → `git apply --cached --unidiff-zero`；需特殊处理未追踪文件（`git add -N`）、CRLF 与尾行缺失换行符 |
-| 可视化交互式 Rebase | ✅ 可行 | 中-高 | M3 | 自身作为 `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR`（`simplegit.exe --git-editor-ipc`），通过命名管道与主窗口通信，提供拖拽重排/squash/fixup/reword/drop/edit UI |
+| 可视化交互式 Rebase | ✅ 可行 | 中-高 | M3 | 自身作为 `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR`（`corallum.exe --git-editor-ipc`），通过命名管道与主窗口通信，提供拖拽重排/squash/fixup/reword/drop/edit UI |
 | Merge / Rebase / Cherry-pick / Revert / Reset / Stash | ✅ 可行 | 易 | M1 Stash / M2 其余 | 统一 `CliRunner` 封装 + 仓库进行中状态检测（`.git/MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`）与顶部状态横幅 |
 | 冲突解决 UI | ✅ 可行 | 中-高 | M2 外部 / M3 内置 | M2：无缝调用外部 merge tool（VS Code / Beyond Compare / KDiff3 / WinMerge / P4Merge）；M3：基于 Index 3-stage（`:1:` / `:2:` / `:3:`）的内置三方冲突视图，覆盖文本/二进制/修改-删除/子模块冲突 |
 | 分支 / Tag / Remote 管理 | ✅ 可行 | 易 | M1 | `gix` 读取 refs 与上游追踪关系，`git CLI` 执行创建/切换/删除/重命名/设上游/prune/push tag |
@@ -35,11 +35,11 @@
 | 自定义脚本 / 外部 diff & merge 工具 | ✅ 可行 | 易 | M2 | 支持环境变量占位符（`{repo}`, `{commit}`, `{branch}`, `{file}`），配置化注册到右键菜单与命令面板 |
 | 多语言 i18n | ✅ 可行 | 易 | M2 | 使用 `rust-i18n`（或 `fluent`），首发内置简体中文（`zh-CN`）与英文（`en-US`） |
 | 统计（commit 数、贡献者、热力图等） | ✅ 可行 | 易 | M3 | 后台流式聚合提交历史（作者、时间分布、增删行），独立标签页展示 |
-| 资源管理器右键集成 | ✅ 可行 | 中 | M3 | Windows 注册表菜单动词（`HKCU\Software\Classes\Directory\Background\shell\SimpleGit` 等，无需管理员权限），Win11 经典菜单与现代右键菜单按需通过 sparse package 增强 |
+| 资源管理器右键集成 | ✅ 可行 | 中 | M3 | Windows 注册表菜单动词（`HKCU\Software\Classes\Directory\Background\shell\Corallum` 等，无需管理员权限），Win11 经典菜单与现代右键菜单按需通过 sparse package 增强 |
 | 终端 / 编辑器打开 | ✅ 可行 | 易 | M1 基础 / M2 完善 | 自动检测 Windows Terminal / PowerShell / Git Bash 与 VS Code / Cursor / Rider / Notepad++，允许用户自定义命令 |
 | Gerrit / GitHub / GitLab / Bitbucket 集成 | ✅ 可行 | 中 | M4 | 通过 REST API 或外部 CLI（如 `gh`）读取 PR/MR/CI 状态与快捷跳转，不与核心 Git 引擎耦合 |
 | **.NET 插件体系** | ❌ 不兼容 | — | M4 替代 | 替代：高频能力直接内置 + 全新插件机制（`wasmtime` WASM 沙箱插件 + 外部进程 JSON-RPC 插件）；原 .NET 插件无法复用 |
-| **Visual Studio 插件** | ❌ Rust 无法直接编写 VS 扩展 | — | M4 替代 | 替代：提供 TypeScript 编写的 VS Code 扩展（一键在 SimpleGit 打开当前文件历史/Blame/仓库）+ 通用 IDE 外部工具 CLI 入口 |
+| **Visual Studio 插件** | ❌ Rust 无法直接编写 VS 扩展 | — | M4 替代 | 替代：提供 TypeScript 编写的 VS Code 扩展（一键在 Corallum 打开当前文件历史/Blame/仓库）+ 通用 IDE 外部工具 CLI 入口 |
 
 ---
 

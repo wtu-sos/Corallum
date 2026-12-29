@@ -4,10 +4,10 @@
 TBD - created by archiving change m1-daily-driver-mvp. Update Purpose after archive.
 ## Requirements
 ### Requirement: Unified diff retrieval, parsing, binary detection, and large-file protection
-`simplegit-core` SHALL provide a UI-agnostic diff service (`simplegit-core::diff`) that retrieves and parses unified diffs for unstaged changes, staged changes (`--cached`), untracked files (synthesized added diff), and commit-vs-parent diffs (plus commit changed-file lists with add/delete stats). The parser MUST preserve exact line endings (`\r\n`, `\n`, or missing trailing newline), detect binary files, and guard files exceeding configurable size/line thresholds (default 2 MB or 20,000 lines) by marking `is_truncated: true` unless explicitly overridden.
+`corallum-core` SHALL provide a UI-agnostic diff service (`corallum-core::diff`) that retrieves and parses unified diffs for unstaged changes, staged changes (`--cached`), untracked files (synthesized added diff), and commit-vs-parent diffs (plus commit changed-file lists with add/delete stats). The parser MUST preserve exact line endings (`\r\n`, `\n`, or missing trailing newline), detect binary files, and guard files exceeding configurable size/line thresholds (default 2 MB or 20,000 lines) by marking `is_truncated: true` unless explicitly overridden.
 
 #### Scenario: Parsing a unified diff preserves hunks, line numbers, and CRLF line endings
-- **WHEN** `simplegit-core::diff` parses a unified diff from a file containing CRLF line endings and multiple hunks
+- **WHEN** `corallum-core::diff` parses a unified diff from a file containing CRLF line endings and multiple hunks
 - **THEN** the resulting `FileDiff` SHALL contain each `DiffHunk` with accurate old/new line numbers and each `DiffLine` SHALL retain its exact original line-ending metadata
 
 #### Scenario: Binary files and oversized diffs are handled safely without UI freeze
@@ -19,7 +19,7 @@ TBD - created by archiving change m1-daily-driver-mvp. Update Purpose after arch
 - **THEN** it SHALL return the accurate list of changed files and their unified patches without failing on the root commit case
 
 ### Requirement: Commit details and syntax-highlighted Unified/Split diff inspector UI
-`simplegit-ui` SHALL provide a right-hand inspector pane displaying selected commit metadata (full message, full SHA, author/committer, parent OIDs, changed file list) and a virtualized Diff Viewer (powered by `gpui-component` `Diff` with `syntect` syntax highlighting) supporting runtime toggle between `Unified` and `Split` (side-by-side) modes, inline word-level change highlights, and clear banners for binary or truncated files (with a "Load Full Diff" action for truncated files).
+`corallum-ui` SHALL provide a right-hand inspector pane displaying selected commit metadata (full message, full SHA, author/committer, parent OIDs, changed file list) and a virtualized Diff Viewer (powered by `gpui-component` `Diff` with `syntect` syntax highlighting) supporting runtime toggle between `Unified` and `Split` (side-by-side) modes, inline word-level change highlights, and clear banners for binary or truncated files (with a "Load Full Diff" action for truncated files).
 
 #### Scenario: Toggling between Unified and Split diff modes updates presentation immediately
 - **WHEN** the user views a text file diff in the inspector and toggles between Unified and Side-by-Side (`Split`) mode

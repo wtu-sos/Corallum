@@ -1,0 +1,17 @@
+[package]
+name = "corallum-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GPUI + gpui-component desktop UI for Corallum"
+
+[dependencies]
+gpui-kit.workspace = true
+chrono.workspace = true
+corallum-core.workspace = true
+corallum-platform.workspace = true
+corallum-workspace.workspace = true
+
+[lints]
+workspace = true

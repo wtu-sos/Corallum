@@ -1,0 +1,138 @@
+//! Confirmation and text-input dialog helpers built on `gpui-component`.
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+type ConfirmHandler = Arc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type InputSubmitHandler = Arc<dyn Fn(String, &mut Window, &mut App) + 'static>;
+
+/// Open a modal confirmation dialog with Cancel / Confirm buttons.
+///
+/// `on_confirm` runs when the confirm button is clicked; the dialog closes
+/// automatically afterwards.
+pub fn confirm_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    ok_label: impl Into<SharedString>,
+    danger: bool,
+    on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) {
+    let title = title.into();
+    let description = description.into();
+    let ok_label = ok_label.into();
+    let on_confirm: ConfirmHandler = Arc::new(on_confirm);
+    let on_confirm_for_ok = Arc::clone(&on_confirm);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let alert = alert
+            .title(title.clone())
+            .description(description.clone())
+            .show_cancel(true)
+            .ok_text(ok_label.clone());
+        let alert = if danger {
+            alert.ok_variant(ButtonVariant::Danger)
+        } else {
+            alert.ok_variant(ButtonVariant::Primary)
+        };
+        let on_confirm = Arc::clone(&on_confirm_for_ok);
+        alert.on_ok(move |event, window, cx| {
+            on_confirm(event, window, cx);
+            true
+        })
+    });
+}
+
+/// Open a modal dialog with a single-line text input and OK / Cancel buttons.
+///
+/// `on_submit` receives the trimmed input value when the user confirms.
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_input_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    placeholder: &'static str,
+    initial: Option<&str>,
+    ok_label: impl Into<SharedString>,
+    danger: bool,
+    on_submit: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let title = title.into();
+    let description = description.into();
+    let ok_label = ok_label.into();
+    let initial = initial.map(ToOwned::to_owned);
+    let input = cx.new(|cx| {
+        let state = InputState::new(window, cx).placeholder(placeholder);
+        match initial {
+            Some(value) => state.default_value(value),
+            None => state,
+        }
+    });
+    let on_submit: InputSubmitHandler = Arc::new(on_submit);
+    let ok_variant = if danger {
+        ButtonVariant::Danger
+    } else {
+        ButtonVariant::Primary
+    };
+
+    let content_input = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let content_input = content_input.clone();
+        let description = description.clone();
+        dialog
+            .title(title.clone())
+            .width(px(440.))
+            .content(move |content, _, _| {
+                content.child(
+                    v_flex()
+                        .gap_2()
+                        .w_full()
+                        .child(div().text_sm().child(description.clone()))
+                        .child(Input::new(&content_input)),
+                )
+            })
+            .footer(dialog_footer(
+                ok_label.clone(),
+                input.clone(),
+                Arc::clone(&on_submit),
+                ok_variant,
+            ))
+    });
+}
+
+fn dialog_footer(
+    ok_label: SharedString,
+    input: Entity<InputState>,
+    on_submit: InputSubmitHandler,
+    ok_variant: ButtonVariant,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .justify_end()
+        .gap_2()
+        .child(
+            Button::new("corallum-dialog-cancel")
+                .outline()
+                .label("鍙栨秷")
+                .on_click(|_, window, cx| {
+                    window.close_dialog(cx);
+                }),
+        )
+        .child(
+            Button::new("corallum-dialog-ok")
+                .with_variant(ok_variant)
+                .label(ok_label)
+                .on_click(move |_, window, cx| {
+                    let value = input.read(cx).value().trim().to_string();
+                    on_submit(value, window, cx);
+                    window.close_dialog(cx);
+                }),
+        )
+        .into_any_element()
+}

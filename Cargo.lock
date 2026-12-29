@@ -1010,6 +1010,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "corallum-app"
+version = "0.1.0"
+dependencies = [
+ "corallum-platform",
+ "corallum-ui",
+]
+
+[[package]]
+name = "corallum-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "corallum-platform",
+ "gix",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "corallum-platform"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "corallum-ui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "corallum-core",
+ "corallum-platform",
+ "corallum-workspace",
+ "gpui-kit",
+]
+
+[[package]]
+name = "corallum-workspace"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "corallum-core",
+ "corallum-platform",
+ "notify",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "uuid",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6967,60 +7021,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "simplegit-app"
-version = "0.1.0"
-dependencies = [
- "simplegit-platform",
- "simplegit-ui",
-]
-
-[[package]]
-name = "simplegit-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "gix",
- "serde",
- "simplegit-platform",
- "tempfile",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "simplegit-platform"
-version = "0.1.0"
-dependencies = [
- "directories",
- "thiserror 2.0.27",
-]
-
-[[package]]
-name = "simplegit-ui"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "gpui-kit",
- "simplegit-core",
- "simplegit-platform",
- "simplegit-workspace",
-]
-
-[[package]]
-name = "simplegit-workspace"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "notify",
- "serde",
- "serde_json",
- "simplegit-core",
- "simplegit-platform",
- "tempfile",
- "thiserror 2.0.27",
- "uuid",
 ]
 
 [[package]]

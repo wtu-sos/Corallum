@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Incremental commit graph lane layout engine
-`simplegit-core` SHALL provide a UI-agnostic `GraphLayoutEngine` that incrementally assigns lane columns, semantic color indices, and connecting edges (pass-through, branch-out, merge-in, and octopus merge with 3+ parents) for incoming `CommitSummary` batches, producing `GraphRow` snapshots accessible in `O(1)` by row index.
+`corallum-core` SHALL provide a UI-agnostic `GraphLayoutEngine` that incrementally assigns lane columns, semantic color indices, and connecting edges (pass-through, branch-out, merge-in, and octopus merge with 3+ parents) for incoming `CommitSummary` batches, producing `GraphRow` snapshots accessible in `O(1)` by row index.
 
 #### Scenario: Linear and branched merge history produces valid lane topology
 - **WHEN** `GraphLayoutEngine::push_batch` processes a topological commit batch containing a feature branch split and a 2-parent merge commit
@@ -16,7 +16,7 @@
 - **THEN** the produced `GraphRow` sequence SHALL be identical to feeding all 20 commits in a single batch
 
 ### Requirement: Virtualized custom-painted GPUI commit graph view
-`simplegit-ui` SHALL render the commit history using a virtualized list paired with a custom GPUI lane canvas (`CommitGraphCanvas`) showing lane curves/lines, commit nodes (distinguishing ordinary commits, merge commits, and `HEAD`), reference badges (`HEAD`, local branches, remote branches, tags), short SHA, summary, author, and timestamp.
+`corallum-ui` SHALL render the commit history using a virtualized list paired with a custom GPUI lane canvas (`CommitGraphCanvas`) showing lane curves/lines, commit nodes (distinguishing ordinary commits, merge commits, and `HEAD`), reference badges (`HEAD`, local branches, remote branches, tags), short SHA, summary, author, and timestamp.
 
 #### Scenario: Selecting a commit row updates the inspector pane
 - **WHEN** the user clicks a commit row in the commit graph

@@ -2,7 +2,7 @@
 
 M0（`2026-12-29-m0-foundation-spike`）已完成并归档，奠定了以下已验证基线：
 
-- 5-crate 无环 Cargo Workspace（`simplegit-platform`、`simplegit-core`、`simplegit-workspace`、`simplegit-ui`、`simplegit-app`），非 UI crate 零 `gpui` 依赖。
+- 5-crate 无环 Cargo Workspace（`corallum-platform`、`corallum-core`、`corallum-workspace`、`corallum-ui`、`corallum-app`），非 UI crate 零 `gpui` 依赖。
 - 锁定版本：`gpui-kit 1.2.0`（重导出 `gpui 0.3.0`、`gpui-base 1.2.0`、`gpui-component 1.2.0`、`gpui-kit-assets 1.2.0`）、`gix 0.91.0`（`features = ["sha1", "parallel"]`）、`directories 6.0.0`。
 - 本地环境为 Windows 11 + Rust `1.100.1` + MSVC 2022 + Git `2.56.1`（PATH 中无 `clang`/`libclang`）。
 - 已通过真实临时仓库验证 `CliRunner`（UTF-8、`CREATE_NO_WINDOW`、`--no-optional-locks`、按仓库 FIFO 写锁、取消与 `taskkill /T /F`、`CommandRecord` 审计）与 `GixRepo`（仓库/worktree 发现、HEAD/refs、分页 revwalk、`get_commit`）。
@@ -30,26 +30,26 @@ M1 需要在此底座上交付**个人日常主力可用的 Git 桌面客户端 
 ### 1. Diff 渲染策略：核心自研解析 + `gpui-component` 虚拟化 `Diff` 组件 + `syntect`
 
 - **决策**：
-  - `simplegit-core::diff` 独立实现无 UI 依赖的统一 Diff 获取与解析层（`FileDiff` / `DiffHunk` / `DiffLine` / `CommitFileChange`），负责调用 `git diff` / `git show`、识别二进制文件、执行超大文件截断保护（默认单文件 > 2 MB 或 > 20,000 行返回截断标志并允许显式强制加载）、保留精确行尾（`\r\n` / `\n` / 无尾换行）以及为未追踪文件构造合成 added unified patch。
-  - `simplegit-ui` 通过 `gpui-kit` 开启 `syntect` 特性，将核心层产出的 unified patch 交给 `gpui_kit::component::diff::Diff`（`DiffState`）渲染，直接获得虚拟滚动、`DiffMode::Unified` / `DiffMode::Split`（Side-by-Side）切换、~200 种语言纯 Rust 语法高亮与 `DiffInlineUnit` 行内词级差异高亮。
+  - `corallum-core::diff` 独立实现无 UI 依赖的统一 Diff 获取与解析层（`FileDiff` / `DiffHunk` / `DiffLine` / `CommitFileChange`），负责调用 `git diff` / `git show`、识别二进制文件、执行超大文件截断保护（默认单文件 > 2 MB 或 > 20,000 行返回截断标志并允许显式强制加载）、保留精确行尾（`\r\n` / `\n` / 无尾换行）以及为未追踪文件构造合成 added unified patch。
+  - `corallum-ui` 通过 `gpui-kit` 开启 `syntect` 特性，将核心层产出的 unified patch 交给 `gpui_kit::component::diff::Diff`（`DiffState`）渲染，直接获得虚拟滚动、`DiffMode::Unified` / `DiffMode::Split`（Side-by-Side）切换、~200 种语言纯 Rust 语法高亮与 `DiffInlineUnit` 行内词级差异高亮。
 - **理由**：
   - 经查本地缓存的 `gpui-component 1.2.0` 源码，其内置 `diff` 模块已提供虚拟化 Unified/Split 渲染、词级差异、行选择与复制能力；`syntect` 为纯 Rust 实现，不依赖 `clang`/`libclang`（本机 PATH 未安装 `clang`），比直接拉入 30 个 C 语法 `tree-sitter-*` crate 构建更稳、更快。
-  - 同时把权威解析模型留在 `simplegit-core::diff`，M2 实现行/hunk 级 patch 合成与 `git apply --cached --unidiff-zero` 时无需受限于 `gpui-component` 内部类型。
+  - 同时把权威解析模型留在 `corallum-core::diff`，M2 实现行/hunk 级 patch 合成与 `git apply --cached --unidiff-zero` 时无需受限于 `gpui-component` 内部类型。
 - **备选方案**：完全手工自绘 Diff 视图或 M1 即引入 `tree-sitter`。拒绝原因：手写 Split 同步滚动 + 词级差异 + 虚拟化工作量巨大且易出排版 Bug；`tree-sitter` 可在后续按需引入。
 
 ### 2. 提交图布局引擎与 GPUI 自绘策略
 
 - **决策**：
-  - 在 `simplegit-core::graph` 中实现纯 Rust、无 UI 依赖的增量泳道布局引擎 `GraphLayoutEngine`（详见 `docs/technical-deep-dives.md` 第 1 节）：维护 `active_lanes: Vec<Option<String>>` 与 8 色语义调色板索引，每追加一批 `CommitSummary` 增量生成对应 `GraphRow { commit_idx, node_col, node_color, edges, max_col }`，供虚拟列表 `O(1)` 按行索引读取。
-  - 在 `simplegit-core::gix_repo` 中扩展 `revwalk_page` 支持 `WalkScope::AllRefs`（收集所有本地分支、远端追踪分支与剥离后的 Tag 作为 tips，默认）与 `WalkScope::HeadOnly`，并保留顺序分页稳定性；同时返回 `RefBadgeMap: HashMap<String, Vec<RefBadge>>`（按 commit OID 聚合 HEAD、本地分支、远端分支、Tag 徽标）。
-  - 在 `simplegit-ui` 中基于 `gpui-component` 的 `v_virtual_list` + 每行左侧固定/自适应宽度的 GPUI `canvas`（`PathBuilder` 绘制抗锯齿圆角折线/三次贝塞尔曲线、实心普通节点、空心环合并节点、双环 HEAD 节点）渲染提交图；工作区存在未提交变更时，在列表第 0 行插入虚拟“工作区变更（Working Tree）”行，点击直接切换/定位工作区变更视图；滚动接近底部时自动触发下一页增量加载。
+  - 在 `corallum-core::graph` 中实现纯 Rust、无 UI 依赖的增量泳道布局引擎 `GraphLayoutEngine`（详见 `docs/technical-deep-dives.md` 第 1 节）：维护 `active_lanes: Vec<Option<String>>` 与 8 色语义调色板索引，每追加一批 `CommitSummary` 增量生成对应 `GraphRow { commit_idx, node_col, node_color, edges, max_col }`，供虚拟列表 `O(1)` 按行索引读取。
+  - 在 `corallum-core::gix_repo` 中扩展 `revwalk_page` 支持 `WalkScope::AllRefs`（收集所有本地分支、远端追踪分支与剥离后的 Tag 作为 tips，默认）与 `WalkScope::HeadOnly`，并保留顺序分页稳定性；同时返回 `RefBadgeMap: HashMap<String, Vec<RefBadge>>`（按 commit OID 聚合 HEAD、本地分支、远端分支、Tag 徽标）。
+  - 在 `corallum-ui` 中基于 `gpui-component` 的 `v_virtual_list` + 每行左侧固定/自适应宽度的 GPUI `canvas`（`PathBuilder` 绘制抗锯齿圆角折线/三次贝塞尔曲线、实心普通节点、空心环合并节点、双环 HEAD 节点）渲染提交图；工作区存在未提交变更时，在列表第 0 行插入虚拟“工作区变更（Working Tree）”行，点击直接切换/定位工作区变更视图；滚动接近底部时自动触发下一页增量加载。
 - **理由**：布局计算与渲染彻底分离，既可用单元测试覆盖分叉、合流、章鱼合并（3+ 父节点）、多根历史（orphan branch）等复杂图拓扑，又能让 GPUI 每帧仅绘制视口内约 30–50 行，满足 5 万+ 提交仓库 60fps 流畅滚动。
 - **备选方案**：调用 `git log --graph` 渲染 ASCII 字符。拒绝原因：视觉与交互体验远逊于 Fork/Git Extensions，且无法支持平滑曲线与清晰彩色泳道。
 
 ### 3. `RepoRegistry`、`RepoEntity` 与 `RefreshScope` 并发模型
 
 - **决策**：
-  - 在 `simplegit-ui` 中定义全局 `AppState`（GPUI `Global`），持有 `PlatformServices`、`Arc<CliRunner>`、`RecentReposStore` 与 `RepoRegistry(HashMap<String, WeakEntity<RepoEntity>>)`（Key 为 `PlatformServices::repo_path_key`）。
+  - 在 `corallum-ui` 中定义全局 `AppState`（GPUI `Global`），持有 `PlatformServices`、`Arc<CliRunner>`、`RecentReposStore` 与 `RepoRegistry(HashMap<String, WeakEntity<RepoEntity>>)`（Key 为 `PlatformServices::repo_path_key`）。
   - 每个打开的仓库在进程内仅存在一个 `RepoEntity`（缓存 `Arc<GixRepo>`、`HeadInfo`、`RefListing`、`RefBadgeMap`、`WorkingTreeStatus`、已加载的 `CommitSummary` 与 `GraphRow`、`Vec<StashEntry>`、以及防乱序回写的 `generation` 计数器）。
   - 所有 Git 写操作或外部监听事件触发 `RepoEntity::refresh(scope: RefreshScope, cx)`，其中 `RefreshScope` 为位标志组合（`STATUS | REFS | GRAPH | STASH`）：
     - 工作区文件改动 → `STATUS`
@@ -82,25 +82,25 @@ M1 需要在此底座上交付**个人日常主力可用的 Git 桌面客户端 
     - Commit：`git commit -F -`（通过 stdin 传入 commit message，彻底规避 Windows 命令行引号、换行与长度限制！）；Amend：`git commit --amend -F -`（Amend 模式下自动预填 `HEAD` 完整提交信息）。
 - **理由**：`porcelain=v2 -z` 机器可读、无引号转义歧义、自带 ahead/behind；通过 stdin 传 commit message（需给 `CliRunner` 支持可选 `stdin_data: Option<Vec<u8>>`）彻底消除多行/含特殊符号提交信息在 Windows 下的转义隐患。
 
-### 6. 双通道激活仓库监听器（`simplegit-workspace::watcher`）
+### 6. 双通道激活仓库监听器（`corallum-workspace::watcher`）
 
 - **决策**：
-  - 在 `simplegit-workspace` 中引入 `notify`（`9.0.x`）实现 `RepoWatcher`：
+  - 在 `corallum-workspace` 中引入 `notify`（`9.0.x`）实现 `RepoWatcher`：
     - **通道 1（Git 元数据）**：非递归监听 `<gitdir>`（含 `HEAD`、`index`、`packed-refs`、`MERGE_HEAD`、`REBASE_HEAD`、`CHERRY_PICK_HEAD`）并递归监听 `<gitdir>/refs/`，显式过滤 `index.lock`、`objects/`、`logs/`，100ms 防抖，触发 `RefreshScope::REFS | GRAPH | STATUS | STASH`。
     - **通道 2（工作区）**：递归监听 `work_dir`，事件进入防抖队列前按快速路径前缀过滤 `.git/`、`target/`、`node_modules/`、`Binaries/`、`Intermediate/`、`Saved/`、`DerivedDataCache/`、`dist/`、`build/`，500ms 防抖，触发 `RefreshScope::STATUS`。
   - 仅当前激活仓库持有活跃 `RepoWatcher`（切换激活 Tab 时平滑切换监听器，最多 1 个常驻 watcher，满足 M1 最小资源占用；M2 再扩展至激活+Pin ≤ 8 个）。
   - 窗口失焦期间，`RepoView`/主窗口将收到的监听事件合并为 `pending_refresh: RefreshScope`，待窗口重新激活时一次性触发刷新。
 - **理由**：直接落实 `docs/technical-deep-dives.md` 第 5 节的防事件风暴策略，保证外部终端执行 Git 命令 200ms 内可见，同时避免编译产物刷爆主线程。
 
-### 7. 原生目录选择与外部打开（`simplegit-platform` + GPUI）
+### 7. 原生目录选择与外部打开（`corallum-platform` + GPUI）
 
 - **决策**：
   - 目录选择弹窗直接使用 `gpui` 原生 `cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, ... })`（Windows 下调用原生文件对话框），同时保留文本框直接粘贴路径。
-  - 在 `simplegit-platform::PlatformServices` 增加 `reveal_in_file_manager(&self, path: &Path)`（Windows：文件调用 `explorer.exe /select,<path>`，目录调用 `explorer.exe <path>`）与 `open_in_terminal(&self, dir: &Path)`（Windows：按优先级探测 `wt.exe` Windows Terminal → `pwsh.exe` PowerShell 7 → `powershell.exe` Windows PowerShell，并在目标目录启动，不附加 `CREATE_NO_WINDOW`）。
+  - 在 `corallum-platform::PlatformServices` 增加 `reveal_in_file_manager(&self, path: &Path)`（Windows：文件调用 `explorer.exe /select,<path>`，目录调用 `explorer.exe <path>`）与 `open_in_terminal(&self, dir: &Path)`（Windows：按优先级探测 `wt.exe` Windows Terminal → `pwsh.exe` PowerShell 7 → `powershell.exe` Windows PowerShell，并在目标目录启动，不附加 `CREATE_NO_WINDOW`）。
 
 ### 8. `state.json` 持久化格式（向 M2 兼容）
 
-- **决策**：在 `%APPDATA%\SimpleGit\state.json` 中使用带 `schema_version: 1` 的 JSON 结构，原子写回（先写临时文件再 rename）：
+- **决策**：在 `%APPDATA%\Corallum\state.json` 中使用带 `schema_version: 1` 的 JSON 结构，原子写回（先写临时文件再 rename）：
   - `recent_repos: Vec<RecentRepoEntry>`（`path`、`alias`、`pinned`、`last_opened`）
   - `commit_message_history: HashMap<String, Vec<String>>`（按规范化仓库键保留最近 20 条提交信息）
   - `open_tabs: Vec<PathBuf>` 与 `theme_mode: Option<String>`（启动恢复上次主题与标签，文件缺失或损坏时回退默认状态不阻塞启动）

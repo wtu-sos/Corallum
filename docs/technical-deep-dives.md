@@ -1,6 +1,6 @@
 # 核心重难点技术深潜
 
-本文档针对 SimpleGit 中工程复杂度最高、最容易踩坑的五个模块给出具体实现方案与边界处理清单。
+本文档针对 Corallum 中工程复杂度最高、最容易踩坑的五个模块给出具体实现方案与边界处理清单。
 
 ---
 
@@ -116,16 +116,16 @@ pub struct DiffLine {
 
 在 Windows 下，Git for Windows 运行在 MSYS2/MinGW 环境中，路径空格、反斜杠转义、Shell 脚本引号极易出错。采用**主程序自回调模式**最干净：
 
-1. 用户在 SimpleGit 中选中基准提交，点击“交互式 Rebase”。
-2. SimpleGit 在主进程启动一个一次性本地 IPC 服务端（Windows 为 `\\.\pipe\simplegit-rebase-<uuid>`，Unix 为临时 UDS），同时生成一个随机一次性鉴权 token。
-3. SimpleGit 通过 `CliRunner` 启动：
+1. 用户在 Corallum 中选中基准提交，点击“交互式 Rebase”。
+2. Corallum 在主进程启动一个一次性本地 IPC 服务端（Windows 为 `\\.\pipe\corallum-rebase-<uuid>`，Unix 为临时 UDS），同时生成一个随机一次性鉴权 token。
+3. Corallum 通过 `CliRunner` 启动：
    ```text
    git rebase -i [--rebase-merges] <base-oid>
    ```
    并设置环境变量：
-   - `GIT_SEQUENCE_EDITOR="\"C:/Path/To/simplegit.exe\" --git-editor-ipc <endpoint> --token <token> --kind sequence"`（路径统一正斜杠避免 MSYS2 转义问题）
-   - `GIT_EDITOR="\"C:/Path/To/simplegit.exe\" --git-editor-ipc <endpoint> --token <token> --kind commit-msg"`
-4. `git.exe` 生成 `.git/rebase-merge/git-rebase-todo` 后调用 `simplegit.exe --git-editor-ipc ... <file_path>`。
+   - `GIT_SEQUENCE_EDITOR="\"C:/Path/To/corallum.exe\" --git-editor-ipc <endpoint> --token <token> --kind sequence"`（路径统一正斜杠避免 MSYS2 转义问题）
+   - `GIT_EDITOR="\"C:/Path/To/corallum.exe\" --git-editor-ipc <endpoint> --token <token> --kind commit-msg"`
+4. `git.exe` 生成 `.git/rebase-merge/git-rebase-todo` 后调用 `corallum.exe --git-editor-ipc ... <file_path>`。
 5. 轻量辅助进程**不初始化 GPUI**，直接通过 IPC 将 `<file_path>` 发送给主窗口并阻塞等待响应。
 6. 主窗口解析 todo 文件，弹出 `InteractiveRebaseView`（支持拖拽重排、批量切换 `pick / reword / edit / squash / fixup / drop`、插入 `break / exec`、联动预览每个提交的 Diff）。
 7. 用户点击“开始执行”或“取消”：
@@ -147,7 +147,7 @@ pub struct DiffLine {
 
 很多简易工具直接解析工作区文件中的 `<<<<<<<` / `=======` / `>>>>>>>`，这有个致命缺陷：除非用户预先配置了 `merge.conflictStyle = diff3 / zdiff3`，否则工作区文件里**根本没有 Base（共同祖先）内容**！
 
-SimpleGit 采用 Git 底层更权威的方式：
+Corallum 采用 Git 底层更权威的方式：
 
 1. 通过 `git status --porcelain=v2 -z` 识别所有 `u`（Unmerged）条目，获取冲突子类型（`UU` 双方修改、`AA` 双方新增、`DU`/`UD` 修改-删除、`DD` 双方删除等）与 3-stage OID。
 2. 对 `UU` 文本冲突，直接读取三个完整版本（可用 `gix` 按 stage OID 直接读 blob，或 `git show :1:<path>` / `:2:<path>` / `:3:<path>`）：

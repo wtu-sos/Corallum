@@ -4,7 +4,7 @@
 TBD - created by archiving change m0-foundation-spike. Update Purpose after archive.
 ## Requirements
 ### Requirement: Repository discovery and thread-safe handle creation
-`simplegit-core` SHALL provide a `GixRepo` read engine backed by `gix::ThreadSafeRepository` that discovers and opens standard Git repositories and Git worktrees from either the repository root or any nested subdirectory.
+`corallum-core` SHALL provide a `GixRepo` read engine backed by `gix::ThreadSafeRepository` that discovers and opens standard Git repositories and Git worktrees from either the repository root or any nested subdirectory.
 
 #### Scenario: Opening a standard repository from a subdirectory
 - **WHEN** `GixRepo::discover` is given a nested subdirectory inside a valid Git repository

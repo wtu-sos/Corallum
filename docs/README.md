@@ -1,12 +1,12 @@
-# SimpleGit 设计文档总览
+# Corallum 设计文档总览
 
-SimpleGit 是一个基于 **Rust + GPUI + gix (gitoxide) + git CLI** 构建的现代桌面 Git 客户端，目标是在保持原生级启动与渲染性能的前提下，覆盖 **Git Extensions ~95% 的 Git 能力**，并提供超越 **Fork** 的 **多仓库与 Workspace** 体验。
+Corallum 是一个基于 **Rust + GPUI + gix (gitoxide) + git CLI** 构建的现代桌面 Git 客户端，目标是在保持原生级启动与渲染性能的前提下，覆盖 **Git Extensions ~95% 的 Git 能力**，并提供超越 **Fork** 的 **多仓库与 Workspace** 体验。
 
 ## 已确认的核心架构决策
 
 | 维度 | 决策 | 说明 |
 |------|------|------|
-| **目标平台** | Windows 优先，核心跨平台 | Windows 11 为首发与深度集成目标（资源管理器右键、GCM 凭证、Win 原生体验）；`simplegit-core` 与 UI 主体不绑定 Win32，平台差异收敛到 `simplegit-platform`，保留 macOS/Linux 扩展能力 |
+| **目标平台** | Windows 优先，核心跨平台 | Windows 11 为首发与深度集成目标（资源管理器右键、GCM 凭证、Win 原生体验）；`corallum-core` 与 UI 主体不绑定 Win32，平台差异收敛到 `corallum-platform`，保留 macOS/Linux 扩展能力 |
 | **Git 引擎策略** | `gix` + `git CLI` 混合架构 | 高频只读路径（revwalk、refs、commit/tree/blob 对象读取）优先走 `gix`；全部写操作及语义复杂的读操作（blame、follow、diff3、LFS、submodule）走统一封装的 `CliRunner`（`git.exe`） |
 | **UI 技术栈** | `gpui` + `gpui-component` | 通用控件（分栏 Dock、Tabs、虚拟列表、表格、输入框、Popover、主题）复用 `gpui-component`；自研精力聚焦于提交图、Diff 视图、三方冲突解决器、交互式 Rebase 等 Git 专属自绘模块 |
 | **高难模块排期** | M2 外部合并工具 + M3 内置三方解决器 | M1 打通日常高频工作流与多标签；M2 交付完整 Workspace、行/hunk 暂存与外部 merge tool 集成；M3 集中攻克内置三方冲突解决器与可视化交互式 Rebase |

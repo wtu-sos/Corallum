@@ -4,7 +4,7 @@
 TBD - created by archiving change m0-foundation-spike. Update Purpose after archive.
 ## Requirements
 ### Requirement: Unified Git CLI execution with UTF-8 and Windows windowless flags
-`simplegit-core` SHALL provide a `CliRunner` that executes `git` subprocesses with mandatory UTF-8 and non-interactive defaults (`-c core.quotepath=false`, `-c i18n.logOutputEncoding=utf-8`, `-c color.ui=never`, `GIT_TERMINAL_PROMPT=0`), and applies `PlatformServices::configure_background_command` (`CREATE_NO_WINDOW` on Windows) so no console window flashes.
+`corallum-core` SHALL provide a `CliRunner` that executes `git` subprocesses with mandatory UTF-8 and non-interactive defaults (`-c core.quotepath=false`, `-c i18n.logOutputEncoding=utf-8`, `-c color.ui=never`, `GIT_TERMINAL_PROMPT=0`), and applies `PlatformServices::configure_background_command` (`CREATE_NO_WINDOW` on Windows) so no console window flashes.
 
 #### Scenario: Non-ASCII filenames and commit messages are preserved verbatim
 - **WHEN** `CliRunner` runs `git status --porcelain=v2 -z` or `git log` in a repository containing Chinese filenames and UTF-8 commit messages

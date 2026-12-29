@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/simplegit-platform",
-    "crates/simplegit-core",
-    "crates/simplegit-workspace",
-    "crates/simplegit-ui",
-    "crates/simplegit-app",
+    "crates/corallum-platform",
+    "crates/corallum-core",
+    "crates/corallum-workspace",
+    "crates/corallum-ui",
+    "crates/corallum-app",
 ]
 
 [workspace.package]
@@ -15,10 +15,10 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 
 [workspace.dependencies]
-simplegit-platform = { path = "crates/simplegit-platform" }
-simplegit-core = { path = "crates/simplegit-core" }
-simplegit-workspace = { path = "crates/simplegit-workspace" }
-simplegit-ui = { path = "crates/simplegit-ui" }
+corallum-platform = { path = "crates/corallum-platform" }
+corallum-core = { path = "crates/corallum-core" }
+corallum-workspace = { path = "crates/corallum-workspace" }
+corallum-ui = { path = "crates/corallum-ui" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

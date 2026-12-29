@@ -4,10 +4,10 @@
 TBD - created by archiving change m0-foundation-spike. Update Purpose after archive.
 ## Requirements
 ### Requirement: Runnable Windows 11 GPUI and gpui-component desktop shell
-`simplegit-app` and `simplegit-ui` SHALL build and launch on Windows 11 using `gpui` (DirectX 11 backend) and `gpui-component`, rendering a resizable daily-driver desktop workbench with a top header/tab bar (Repository Manager entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window), a resizable three-pane `RepoView` (left Branches/Tags/Stashes/Remotes sidebar, center Commit Graph / Working Tree Changes switcher, right Commit Details & Diff Inspector), and a collapsible bottom Command Log drawer.
+`corallum-app` and `corallum-ui` SHALL build and launch on Windows 11 using `gpui` (DirectX 11 backend) and `gpui-component`, rendering a resizable daily-driver desktop workbench with a top header/tab bar (Repository Manager entry, open repository tabs, Fetch/Pull/Push/Refresh toolbar, external Reveal/Terminal actions, theme toggle, New Window), a resizable three-pane `RepoView` (left Branches/Tags/Stashes/Remotes sidebar, center Commit Graph / Working Tree Changes switcher, right Commit Details & Diff Inspector), and a collapsible bottom Command Log drawer.
 
 #### Scenario: Launching the application displays the Repository Manager or initial repository workbench
-- **WHEN** the user starts `simplegit.exe` on Windows 11 without arguments (or with a valid local repository path argument)
+- **WHEN** the user starts `corallum.exe` on Windows 11 without arguments (or with a valid local repository path argument)
 - **THEN** the window SHALL open cleanly using the GPUI DX11 renderer showing either the Repository Manager / Recent view (when no repo argument is given and no prior tabs exist) or the three-pane `RepoView` for the requested repository, with no console window popups
 
 ### Requirement: Multi-tab and multi-window lifecycle verification
@@ -40,9 +40,9 @@ The shell SHALL include a collapsible bottom Command Log drawer that subscribes 
 - **THEN** the bottom Command Log drawer SHALL record each `CommandRecord` in reverse chronological order, allow filtering to failed commands only, and allow copying a command line to the clipboard
 
 ### Requirement: Headless CLI pre-dispatch hook for future Git editor IPC
-`simplegit-app` SHALL inspect CLI arguments before initializing GPUI so that invoking `simplegit.exe --git-editor-ipc ...` handles the helper mode directly and exits without creating a GUI window.
+`corallum-app` SHALL inspect CLI arguments before initializing GPUI so that invoking `corallum.exe --git-editor-ipc ...` handles the helper mode directly and exits without creating a GUI window.
 
 #### Scenario: Invoking reserved IPC flag exits without starting GPUI
-- **WHEN** `simplegit.exe --git-editor-ipc` is executed from a terminal
+- **WHEN** `corallum.exe --git-editor-ipc` is executed from a terminal
 - **THEN** the process SHALL bypass GPUI initialization, print a clear stub status message to stderr, and exit immediately with a non-zero exit code indicating M3 IPC is not yet enabled
 

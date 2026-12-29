@@ -1,0 +1,18 @@
+[package]
+name = "corallum-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Corallum desktop application entry point"
+
+[[bin]]
+name = "corallum"
+path = "src/main.rs"
+
+[dependencies]
+corallum-platform.workspace = true
+corallum-ui.workspace = true
+
+[lints]
+workspace = true

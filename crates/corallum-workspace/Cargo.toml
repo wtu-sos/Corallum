@@ -1,0 +1,23 @@
+[package]
+name = "corallum-workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Workspace and multi-repository domain models for Corallum"
+
+[dependencies]
+corallum-platform.workspace = true
+corallum-core.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
