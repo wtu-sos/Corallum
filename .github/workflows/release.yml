@@ -73,6 +73,17 @@ jobs:
         run: cargo test --workspace
       - name: Build release binary
         run: cargo build --release --bin corallum
+      - name: Verify Windows GUI subsystem (no console window)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target/release/corallum.exe")
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 0x5C)
+          Write-Host "PE subsystem: $subsystem (expected 2 = IMAGE_SUBSYSTEM_WINDOWS_GUI)"
+          if ($subsystem -ne 2) {
+            throw "Expected Windows GUI subsystem (2) to avoid console window, got $subsystem"
+          }
       - name: Package Windows Portable
         if: runner.os == 'Windows'
         shell: pwsh

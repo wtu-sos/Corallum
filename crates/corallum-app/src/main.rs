@@ -5,6 +5,8 @@
 //! headlessly and exit immediately without initializing GPUI or creating a
 //! window.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
