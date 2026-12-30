@@ -53,14 +53,17 @@ impl MainShell {
         let browse = Button::new("manager-browse")
             .outline()
             .label("浏览目录…")
+            .tooltip("打开系统目录选择器以填写仓库路径")
             .on_click(cx.listener(|this, _, window, cx| this.pick_directory(window, cx)));
         let open_btn = Button::new("manager-open")
             .primary()
             .label("打开仓库")
+            .tooltip("打开上方路径指定的本地 Git 仓库")
             .on_click(cx.listener(|this, _, window, cx| this.open_from_path_input(window, cx)));
         let init_btn = Button::new("manager-init")
             .outline()
             .label("初始化仓库")
+            .tooltip("在上方路径执行 git init 创建新仓库并打开")
             .on_click(cx.listener(|this, _, window, cx| this.init_from_path_input(window, cx)));
         let clone_btn = Button::new("manager-clone")
             .outline()
@@ -69,6 +72,7 @@ impl MainShell {
             } else {
                 "克隆到上方路径"
             })
+            .tooltip("将远程仓库 URL 克隆到上方目标目录并自动打开")
             .loading(self.clone_in_progress)
             .on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx)));
 
@@ -103,6 +107,7 @@ impl MainShell {
             let cancel = Button::new("manager-clone-cancel")
                 .outline()
                 .label("取消克隆")
+                .tooltip("中止当前正在执行的 git clone 进程")
                 .on_click(cx.listener(|this, _, _window, cx| this.cancel_clone(cx)));
             actions = actions.child(
                 h_flex()
@@ -144,7 +149,8 @@ impl MainShell {
                 .ghost()
                 .compact()
                 .label("按最近打开")
-        };
+        }
+        .tooltip("按最近打开时间倒序排列最近仓库");
         let sort_name = if self.manager_sort == RecentSortOrder::NameAsc {
             Button::new("manager-sort-name")
                 .primary()
@@ -155,11 +161,13 @@ impl MainShell {
                 .ghost()
                 .compact()
                 .label("按名称")
-        };
+        }
+        .tooltip("按仓库名称字母顺序排列最近仓库");
         let prune_btn = Button::new("manager-prune")
             .ghost()
             .compact()
             .label("清理失效路径")
+            .tooltip("移除磁盘上已不存在的最近仓库记录")
             .on_click(cx.listener(|this, _, _window, cx| {
                 let removed = {
                     let state = cx.global_mut::<AppState>();
@@ -256,6 +264,7 @@ impl MainShell {
                         .primary()
                         .compact()
                         .label("打开")
+                        .tooltip("在新标签页中打开该仓库")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_repo_tab(open_path.clone(), window, cx);
                         })),
@@ -265,6 +274,7 @@ impl MainShell {
                         .ghost()
                         .compact()
                         .label(pin_label)
+                        .tooltip("固定或取消固定该仓库（固定后优先保留文件监听）")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let pinned_now = {
                                 let state = cx.global_mut::<AppState>();

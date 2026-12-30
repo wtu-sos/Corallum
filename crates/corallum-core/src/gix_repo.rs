@@ -7,8 +7,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+
+use crate::ops::RemoteInfo;
 
 /// Default capacity of [`GixHandleCache`].
 pub const DEFAULT_GIX_CACHE_CAPACITY: usize = 12;
@@ -214,15 +217,44 @@ pub struct RevwalkPage {
     pub next_cursor: Option<RevwalkCursor>,
 }
 
-/// Cached ordered commit ids for one `(scope, tips)` walk.
+/// Cached ordered commit ids (possibly a lazy prefix) for one `(scope, tips)`
+/// walk.
 struct WalkCacheEntry {
     scope: WalkScope,
     tips: Vec<String>,
     ids: Arc<Vec<gix::ObjectId>>,
+    /// `true` when the entire reachable history has been collected.
+    complete: bool,
 }
+
+/// Object cache size configured for thread-local revwalks so commits are not
+/// decompressed twice during `ByCommitTime` traversal + summarization.
+const REVWALK_OBJECT_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum number of cached walk id sequences kept per repository handle.
 const WALK_CACHE_CAPACITY: usize = 4;
+
+/// File fingerprint used to validate cached remote-tracking branch listings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RefsFingerprint {
+    packed_refs: Option<(Option<SystemTime>, u64)>,
+    remotes_dir: Option<SystemTime>,
+}
+
+impl RefsFingerprint {
+    fn compute(common_dir: &Path) -> Self {
+        let packed_refs = std::fs::metadata(common_dir.join("packed-refs"))
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()));
+        let remotes_dir = std::fs::metadata(common_dir.join("refs").join("remotes"))
+            .ok()
+            .and_then(|meta| meta.modified().ok());
+        Self {
+            packed_refs,
+            remotes_dir,
+        }
+    }
+}
 
 /// Thread-safe, read-only handle to a discovered Git repository.
 pub struct GixRepo {
@@ -231,6 +263,7 @@ pub struct GixRepo {
     git_dir: PathBuf,
     common_dir: PathBuf,
     walk_cache: Mutex<Vec<WalkCacheEntry>>,
+    remote_refs_cache: Mutex<Option<(RefsFingerprint, Vec<RefInfo>)>>,
 }
 
 impl GixRepo {
@@ -258,6 +291,7 @@ impl GixRepo {
             git_dir,
             common_dir,
             walk_cache: Mutex::new(Vec::new()),
+            remote_refs_cache: Mutex::new(None),
         })
     }
 
@@ -280,6 +314,7 @@ impl GixRepo {
 
     /// Report the current state of `HEAD`.
     pub fn head_info(&self) -> Result<HeadInfo, RepoError> {
+        let _span = crate::perf_log::PerfSpan::start_threshold("gix", "head_info", 5.0);
         let repo = self.repo.to_thread_local();
         let head = repo.head()?;
         if head.is_unborn() {
@@ -307,13 +342,116 @@ impl GixRepo {
         Ok(HeadInfo::Branch { name, oid })
     }
 
+    /// Invalidate cached remote-tracking branch listings so the next
+    /// [`list_refs`](Self::list_refs) call re-enumerates them.
+    pub fn invalidate_refs_cache(&self) {
+        let mut cache = self
+            .remote_refs_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = None;
+    }
+
+    /// Resolve a single full reference name (e.g. `refs/heads/main`) to its
+    /// target hex OID without enumerating all references.
+    pub fn resolve_ref_oid(&self, full_ref_name: &str) -> Result<Option<String>, RepoError> {
+        let repo = self.repo.to_thread_local();
+        let Some(mut reference) = repo.try_find_reference(full_ref_name)? else {
+            return Ok(None);
+        };
+        if let Some(id) = reference.try_id() {
+            return Ok(Some(id.detach().to_string()));
+        }
+        Ok(reference
+            .peel_to_id()
+            .ok()
+            .map(|id| id.detach().to_string()))
+    }
+
+    /// Check whether a commit object carries an embedded `gpgsig` header
+    /// without spawning `git`.
+    pub fn has_gpg_signature(&self, hex_oid: &str) -> Result<bool, RepoError> {
+        let repo = self.repo.to_thread_local();
+        let oid = gix::ObjectId::from_hex(hex_oid.as_bytes())
+            .map_err(|_| RepoError::InvalidOid(hex_oid.to_string()))?;
+        let commit = repo.find_commit(oid)?;
+        let decoded = commit.decode()?;
+        Ok(decoded.extra_headers().pgp_signature().is_some())
+    }
+
+    /// Read configured remotes directly from Git config via `gix` without
+    /// spawning `git remote -v`.
+    pub fn list_remotes(&self) -> Result<Vec<RemoteInfo>, RepoError> {
+        let repo = self.repo.to_thread_local();
+        let mut names: Vec<String> = repo
+            .remote_names()
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        let mut remotes = Vec::with_capacity(names.len());
+        for name in names {
+            let Ok(remote) = repo.find_remote(name.as_str()) else {
+                continue;
+            };
+            let fetch_url = remote
+                .url(gix::remote::Direction::Fetch)
+                .map(|url| url.to_bstring().to_string())
+                .unwrap_or_default();
+            let push_url = remote
+                .url(gix::remote::Direction::Push)
+                .map(|url| url.to_bstring().to_string())
+                .unwrap_or_else(|| fetch_url.clone());
+            if !fetch_url.is_empty() || !push_url.is_empty() {
+                remotes.push(RemoteInfo {
+                    name,
+                    fetch_url,
+                    push_url,
+                });
+            }
+        }
+        Ok(remotes)
+    }
+
     /// List local branches, remote-tracking branches, and tags.
     pub fn list_refs(&self) -> Result<RefListing, RepoError> {
+        let mut span = crate::perf_log::PerfSpan::start_threshold("gix", "list_refs", 5.0);
         let repo = self.repo.to_thread_local();
         let references = repo.references()?;
-        let local_branches = collect_refs(references.local_branches()?)?;
-        let remote_branches = collect_refs(references.remote_branches()?)?;
-        let tags = collect_refs(references.tags()?)?;
+        let local_branches = collect_branch_refs(references.local_branches()?)?;
+
+        let fingerprint = RefsFingerprint::compute(&self.common_dir);
+        let cached_remote = {
+            let cache = self
+                .remote_refs_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache
+                .as_ref()
+                .filter(|(fp, _)| fp == &fingerprint)
+                .map(|(_, refs)| refs.clone())
+        };
+        let (remote_branches, remote_cache_hit) = match cached_remote {
+            Some(refs) => (refs, true),
+            None => {
+                let refs = collect_branch_refs(references.remote_branches()?)?;
+                let mut cache = self
+                    .remote_refs_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *cache = Some((fingerprint, refs.clone()));
+                (refs, false)
+            }
+        };
+
+        let tags = collect_tag_refs(references.tags()?)?;
+        span.set_detail(format!(
+            "local={} remote={} tags={} remote_cache_hit={remote_cache_hit}",
+            local_branches.len(),
+            remote_branches.len(),
+            tags.len()
+        ));
         Ok(RefListing {
             local_branches,
             remote_branches,
@@ -332,11 +470,11 @@ impl GixRepo {
     }
 
     /// Return one page of commits for `scope`, ordered newest-first
-    /// (`gix::revision::walk::Sorting::DateOrder`, children before parents).
+    /// (`gix::revision::walk::Sorting::ByCommitTime(NewestFirst)`).
     ///
-    /// The ordered commit id sequence for a `(scope, tips)` pair is cached on
-    /// the handle so subsequent pages only decode the commits in the requested
-    /// page.
+    /// Lazily collects only enough commit ids for the requested page (plus one
+    /// lookahead id to determine `next_cursor`) so opening massive repositories
+    /// renders the first page without walking the entire history.
     pub fn revwalk_page_scoped(
         &self,
         scope: WalkScope,
@@ -344,7 +482,8 @@ impl GixRepo {
         page_size: usize,
     ) -> Result<RevwalkPage, RepoError> {
         let page_size = page_size.max(1);
-        let repo = self.repo.to_thread_local();
+        let mut repo = self.repo.to_thread_local();
+        repo.object_cache_size_if_unset(REVWALK_OBJECT_CACHE_BYTES);
 
         let (scope, tips, offset) = match cursor {
             Some(cursor) => (cursor.scope, cursor.tips.clone(), cursor.offset),
@@ -366,7 +505,63 @@ impl GixRepo {
             });
         }
 
-        let ids = self.cached_walk_ids(&repo, scope, &tips)?;
+        let needed = offset.saturating_add(page_size).saturating_add(1);
+        let (ids, complete) = self.cached_walk_ids(&repo, scope, &tips, needed)?;
+        self.page_from_ids(&repo, &ids, complete, scope, tips, offset, page_size)
+    }
+
+    /// Return one page of commits reachable from an explicit set of commit tip
+    /// OIDs (sorted, deduplicated, and validated against the object database),
+    /// ordered newest-first (`Sorting::ByCommitTime(NewestFirst)`).
+    ///
+    /// When `cursor` is provided, pagination resumes from the cursor's stored
+    /// tips and offset regardless of `tips`.
+    pub fn revwalk_page_for_tips(
+        &self,
+        tips: &[String],
+        cursor: Option<&RevwalkCursor>,
+        page_size: usize,
+    ) -> Result<RevwalkPage, RepoError> {
+        let page_size = page_size.max(1);
+        let mut repo = self.repo.to_thread_local();
+        repo.object_cache_size_if_unset(REVWALK_OBJECT_CACHE_BYTES);
+
+        let (scope, tips, offset) = match cursor {
+            Some(cursor) => (cursor.scope, cursor.tips.clone(), cursor.offset),
+            None => {
+                let normalized = normalize_commit_tips(&repo, tips.to_vec());
+                if normalized.is_empty() {
+                    return Ok(RevwalkPage {
+                        commits: Vec::new(),
+                        next_cursor: None,
+                    });
+                }
+                (WalkScope::AllRefs, normalized, 0)
+            }
+        };
+        if tips.is_empty() {
+            return Ok(RevwalkPage {
+                commits: Vec::new(),
+                next_cursor: None,
+            });
+        }
+
+        let needed = offset.saturating_add(page_size).saturating_add(1);
+        let (ids, complete) = self.cached_walk_ids(&repo, scope, &tips, needed)?;
+        self.page_from_ids(&repo, &ids, complete, scope, tips, offset, page_size)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_from_ids(
+        &self,
+        repo: &gix::Repository,
+        ids: &[gix::ObjectId],
+        complete: bool,
+        scope: WalkScope,
+        tips: Vec<String>,
+        offset: usize,
+        page_size: usize,
+    ) -> Result<RevwalkPage, RepoError> {
         if offset >= ids.len() {
             return Ok(RevwalkPage {
                 commits: Vec::new(),
@@ -379,7 +574,8 @@ impl GixRepo {
             let commit = repo.find_commit(*oid)?;
             commits.push(summarize_commit(&commit)?);
         }
-        let next_cursor = if end < ids.len() {
+        let has_more = end < ids.len() || !complete;
+        let next_cursor = if has_more {
             Some(RevwalkCursor {
                 scope,
                 tips,
@@ -498,25 +694,20 @@ impl GixRepo {
                 }
             }
         }
-        // Keep only tips that resolve to commits (tags may point to blobs)
-        // and sort/dedupe for a deterministic cache key and walk.
-        tips.retain(|hex| {
-            gix::ObjectId::from_hex(hex.as_bytes())
-                .ok()
-                .is_some_and(|oid| repo.find_commit(oid).is_ok())
-        });
-        tips.sort();
-        tips.dedup();
-        Ok(tips)
+        Ok(normalize_commit_tips(repo, tips))
     }
 
-    /// Get (or compute and cache) the ordered commit ids for `(scope, tips)`.
+    /// Get (or lazily compute and cache) at least `needed` ordered commit ids
+    /// for `(scope, tips)` using `ByCommitTime(NewestFirst)` so large repos
+    /// never walk the full history up front.
     fn cached_walk_ids(
         &self,
         repo: &gix::Repository,
         scope: WalkScope,
         tips: &[String],
-    ) -> Result<Arc<Vec<gix::ObjectId>>, RepoError> {
+        needed: usize,
+    ) -> Result<(Arc<Vec<gix::ObjectId>>, bool), RepoError> {
+        let mut span = crate::perf_log::PerfSpan::start_threshold("gix", "cached_walk_ids", 5.0);
         {
             let mut cache = self
                 .walk_cache
@@ -525,11 +716,18 @@ impl GixRepo {
             if let Some(idx) = cache
                 .iter()
                 .position(|entry| entry.scope == scope && entry.tips == tips)
+                && (cache[idx].complete || cache[idx].ids.len() >= needed)
             {
                 let entry = cache.remove(idx);
                 let ids = Arc::clone(&entry.ids);
+                let complete = entry.complete;
                 cache.push(entry);
-                return Ok(ids);
+                span.set_detail(format!(
+                    "cache=hit scope={scope:?} tips={} ids={} complete={complete} needed={needed}",
+                    tips.len(),
+                    ids.len()
+                ));
+                return Ok((ids, complete));
             }
         }
 
@@ -539,30 +737,48 @@ impl GixRepo {
                 .map_err(|_| RepoError::InvalidOid(tip.clone()))?;
             tip_oids.push(oid);
         }
-        let walk = repo
+        let mut walk = repo
             .rev_walk(tip_oids)
-            .sorting(gix::revision::walk::Sorting::DateOrder)
+            .sorting(gix::revision::walk::Sorting::ByCommitTime(
+                gix::revision::walk::CommitTimeOrder::NewestFirst,
+            ))
             .all()?;
-        let mut ids = Vec::new();
-        for item in walk {
+        let mut ids = Vec::with_capacity(needed.min(4096));
+        let mut complete = true;
+        for item in walk.by_ref() {
             let info = item?;
             ids.push(info.id);
+            if ids.len() >= needed {
+                complete = false;
+                break;
+            }
         }
         let ids = Arc::new(ids);
+        span.set_detail(format!(
+            "cache=miss scope={scope:?} tips={} ids={} complete={complete} needed={needed}",
+            tips.len(),
+            ids.len()
+        ));
 
         let mut cache = self
             .walk_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cache.len() >= WALK_CACHE_CAPACITY {
+        if let Some(idx) = cache
+            .iter()
+            .position(|entry| entry.scope == scope && entry.tips == tips)
+        {
+            cache.remove(idx);
+        } else if cache.len() >= WALK_CACHE_CAPACITY {
             cache.remove(0);
         }
         cache.push(WalkCacheEntry {
             scope,
             tips: tips.to_vec(),
             ids: Arc::clone(&ids),
+            complete,
         });
-        Ok(ids)
+        Ok((ids, complete))
     }
 
     /// Stream up to `max_commits` author `(name, email, timestamp_secs)` tuples
@@ -573,7 +789,8 @@ impl GixRepo {
         max_commits: usize,
     ) -> Result<Vec<(String, String, i64)>, RepoError> {
         let cap = max_commits.max(1);
-        let repo = self.repo.to_thread_local();
+        let mut repo = self.repo.to_thread_local();
+        repo.object_cache_size_if_unset(REVWALK_OBJECT_CACHE_BYTES);
         let head = repo.head()?;
         if head.is_unborn() {
             return Ok(Vec::new());
@@ -583,7 +800,9 @@ impl GixRepo {
         };
         let walk = repo
             .rev_walk([head_id.detach()])
-            .sorting(gix::revision::walk::Sorting::DateOrder)
+            .sorting(gix::revision::walk::Sorting::ByCommitTime(
+                gix::revision::walk::CommitTimeOrder::NewestFirst,
+            ))
             .all()?;
         let mut out = Vec::new();
         for item in walk.take(cap) {
@@ -754,21 +973,60 @@ fn promote(order: &mut VecDeque<String>, key: &str) {
     order.push_back(key.to_string());
 }
 
-fn collect_refs<'repo>(
+/// Enumerate branch refs preferring direct OIDs (`try_id`) and peeling only
+/// symbolic references (e.g. `origin/HEAD`) to avoid thousands of unnecessary
+/// object-database lookups on remote-heavy repositories.
+fn collect_branch_refs<'repo>(
     iter: impl Iterator<Item = gix::Result<gix::Reference<'repo>>>,
 ) -> Result<Vec<RefInfo>, RepoError> {
     let mut out = Vec::new();
     for item in iter {
         let mut reference = item?;
         let name = reference.name().shorten().to_string();
-        let target_oid = match reference.peel_to_id() {
-            Ok(id) => Some(id.detach().to_string()),
-            Err(_) => None,
+        let target_oid = match reference.try_id() {
+            Some(id) => Some(id.detach().to_string()),
+            None => reference
+                .peel_to_id()
+                .ok()
+                .map(|id| id.detach().to_string()),
         };
         out.push(RefInfo { name, target_oid });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Enumerate tag refs, peeling annotated tag objects to their target commit.
+fn collect_tag_refs<'repo>(
+    iter: impl Iterator<Item = gix::Result<gix::Reference<'repo>>>,
+) -> Result<Vec<RefInfo>, RepoError> {
+    let mut out = Vec::new();
+    for item in iter {
+        let mut reference = item?;
+        let name = reference.name().shorten().to_string();
+        let target_oid = reference
+            .peel_to_id()
+            .ok()
+            .map(|id| id.detach().to_string());
+        out.push(RefInfo { name, target_oid });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Keep only tips that resolve to commits (tags may point to blobs)
+/// and sort/dedupe for a deterministic cache key and walk.
+fn normalize_commit_tips(repo: &gix::Repository, mut tips: Vec<String>) -> Vec<String> {
+    // Deduplicate before probing the object database so refs sharing the same
+    // commit only trigger one lookup.
+    tips.sort();
+    tips.dedup();
+    tips.retain(|hex| {
+        gix::ObjectId::from_hex(hex.as_bytes())
+            .ok()
+            .is_some_and(|oid| repo.find_commit(oid).is_ok())
+    });
+    tips
 }
 
 fn short_oid(id: &str) -> String {

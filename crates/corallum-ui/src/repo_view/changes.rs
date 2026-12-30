@@ -1,8 +1,11 @@
 //! Working tree changes view: staged / unstaged / untracked file lists with
 //! file-level actions and the commit / amend composer.
 
+use std::collections::{BTreeMap, HashSet};
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -45,6 +48,50 @@ impl ChangeKind {
     }
 }
 
+struct ChangeTreeNode<'a> {
+    folders: BTreeMap<&'a str, ChangeTreeNode<'a>>,
+    leaves: Vec<(&'a str, &'a StatusEntry)>,
+}
+
+impl<'a> ChangeTreeNode<'a> {
+    fn new() -> Self {
+        Self {
+            folders: BTreeMap::new(),
+            leaves: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, parts: &[&'a str], entry: &'a StatusEntry) {
+        if parts.len() <= 1 {
+            let leaf = parts.first().copied().unwrap_or(entry.path.as_str());
+            self.leaves.push((leaf, entry));
+        } else {
+            self.folders
+                .entry(parts[0])
+                .or_insert_with(ChangeTreeNode::new)
+                .insert(&parts[1..], entry);
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.leaves.len()
+            + self
+                .folders
+                .values()
+                .map(ChangeTreeNode::count)
+                .sum::<usize>()
+    }
+}
+
+fn build_change_tree<'a>(entries: &'a [StatusEntry]) -> ChangeTreeNode<'a> {
+    let mut root = ChangeTreeNode::new();
+    for entry in entries {
+        let parts: Vec<&'a str> = entry.path.split('/').collect();
+        root.insert(&parts, entry);
+    }
+    root
+}
+
 impl RepoView {
     pub(super) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -59,27 +106,54 @@ impl RepoView {
         let status = self.repo.read(cx).status.clone();
         let mono = cx.theme().mono_font_family.clone();
 
-        let mut column = v_flex().gap_3().p_3();
+        let mut column = v_flex().w_full().flex_1().min_h_0().gap_2().p_3();
+
+        let view_bar = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("双击暂存/取消暂存，右键查看更多操作"),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new(format!("changes-mode-list:{}", self.id))
+                    .compact()
+                    .label("列表")
+                    .when(!self.changes_tree_view, |b| b.primary())
+                    .when(self.changes_tree_view, |b| b.ghost())
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.changes_tree_view = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new(format!("changes-mode-tree:{}", self.id))
+                    .compact()
+                    .label("树形")
+                    .when(self.changes_tree_view, |b| b.primary())
+                    .when(!self.changes_tree_view, |b| b.ghost())
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.changes_tree_view = true;
+                        cx.notify();
+                    })),
+            );
+        column = column.child(view_bar);
 
         if !status.conflicted.is_empty() {
             let lang = AppState::language(cx);
-            let mut section = v_flex()
-                .gap_1()
-                .p_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(danger.opacity(0.6))
-                .child(widgets::section_title(
-                    format!("冲突 (Conflicted) — {}", status.conflicted.len()),
-                    danger,
-                ));
+            let mut list = v_flex().gap_1();
             for entry in &status.conflicted {
                 let p_ours = entry.path.clone();
                 let p_theirs = entry.path.clone();
                 let p_resolve = entry.path.clone();
                 let p_merge = entry.path.clone();
                 let entry_for_builtin = entry.clone();
-                section = section.child(
+                list = list.child(
                     h_flex()
                         .w_full()
                         .gap_1()
@@ -99,6 +173,7 @@ impl RepoView {
                                 .primary()
                                 .compact()
                                 .label("内置三方解决")
+                                .tooltip("在内置三方合并视图（Ours / Base / Theirs）中解决该冲突")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_merge_resolver(entry_for_builtin.clone(), window, cx);
                                 })),
@@ -108,6 +183,7 @@ impl RepoView {
                                 .outline()
                                 .compact()
                                 .label(i18n::t(lang, "conflict.external_merge"))
+                                .tooltip("使用设置中配置的外部三方合并工具打开该冲突文件")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.launch_merge_for_path(p_merge.clone(), cx);
                                 })),
@@ -117,6 +193,7 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label(i18n::t(lang, "conflict.ours"))
+                                .tooltip("采纳本地版本（Ours）并标记该冲突文件已解决")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_ours.clone();
                                     this.run_simple_op_scoped(
@@ -138,6 +215,7 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label(i18n::t(lang, "conflict.theirs"))
+                                .tooltip("采纳对方版本（Theirs）并标记该冲突文件已解决")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_theirs.clone();
                                     this.run_simple_op_scoped(
@@ -159,6 +237,7 @@ impl RepoView {
                                 .primary()
                                 .compact()
                                 .label(i18n::t(lang, "conflict.resolved"))
+                                .tooltip("将该冲突文件执行 git add 标记为已解决")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let p = p_resolve.clone();
                                     this.run_simple_op_scoped(
@@ -174,6 +253,28 @@ impl RepoView {
                         ),
                 );
             }
+            let section = v_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(danger.opacity(0.6))
+                .child(div().flex_shrink_0().child(widgets::section_title(
+                    format!("冲突 (Conflicted) — {}", status.conflicted.len()),
+                    danger,
+                )))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(160.))
+                        .overflow_y_scrollbar()
+                        .id(ElementId::from(format!(
+                            "changes-conflict-scroll:{}",
+                            self.id
+                        )))
+                        .child(list),
+                );
             column = column.child(section);
         }
 
@@ -225,15 +326,24 @@ impl RepoView {
             ));
         }
 
-        column = column.child(self.render_commit_composer(cx));
+        let composer = self.render_commit_composer(cx);
+        let bg = cx.theme().background;
 
-        div()
-            .w_full()
-            .flex_1()
+        v_flex()
+            .size_full()
             .min_h_0()
-            .overflow_y_scrollbar()
-            .id(ElementId::from(format!("working-tree-scroll:{}", self.id)))
             .child(column)
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .px_3()
+                    .py_2()
+                    .child(composer),
+            )
             .into_any_element()
     }
 
@@ -270,6 +380,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("全部取消暂存")
+                        .tooltip("将暂存区中的全部文件撤回到工作区")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.run_simple_op_scoped(
                                 "取消暂存全部",
@@ -289,6 +400,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("全部暂存")
+                        .tooltip("将工作区中的全部变更加入暂存区")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.run_simple_op_scoped(
                                 "暂存全部",
@@ -301,28 +413,186 @@ impl RepoView {
                         })),
                 );
             }
+            ChangeKind::Untracked if !entries.is_empty() => {
+                let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+                header = header.child(
+                    Button::new(format!("changes-stage-untracked:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("全部暂存")
+                        .tooltip("将全部未追踪文件加入暂存区")
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let paths = paths.clone();
+                            this.run_simple_op_scoped(
+                                "暂存全部未追踪文件",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::stage_files(&runner, &root, &paths)
+                                        .map_err(|err| err.to_string())
+                                },
+                            );
+                        })),
+                );
+            }
             _ => {}
         }
 
-        let mut section = v_flex()
+        if entries.is_empty() {
+            return v_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+                .child(header)
+                .child(div().text_xs().text_color(muted_fg).child("(无)"))
+                .into_any_element();
+        }
+
+        let mut list = v_flex().w_full().gap_0p5();
+        if self.changes_tree_view {
+            let tree = build_change_tree(entries);
+            let mut rows = Vec::new();
+            let collapsed: &HashSet<String> = &self.collapsed_change_folders;
+            self.render_change_tree(
+                kind, &tree, "", 0, unborn, collapsed, &mono, muted, muted_fg, primary, danger,
+                &mut rows, cx,
+            );
+            list = list.children(rows);
+        } else {
+            for entry in entries {
+                list = list.child(self.render_change_row(
+                    kind,
+                    entry,
+                    &entry.path,
+                    px(8.),
+                    unborn,
+                    &mono,
+                    muted,
+                    muted_fg,
+                    primary,
+                    danger,
+                    cx,
+                ));
+            }
+        }
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
             .gap_1()
             .p_2()
             .rounded_lg()
             .border_1()
             .border_color(border)
-            .child(header);
+            .child(div().w_full().flex_shrink_0().child(header))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!(
+                        "changes-scroll:{}:{}",
+                        self.id,
+                        kind.slug()
+                    )))
+                    .child(list),
+            )
+            .into_any_element()
+    }
 
-        if entries.is_empty() {
-            section = section.child(div().text_xs().text_color(muted_fg).child("(无)"));
-            return section.into_any_element();
+    #[allow(clippy::too_many_arguments)]
+    fn render_change_tree(
+        &self,
+        kind: ChangeKind,
+        node: &ChangeTreeNode<'_>,
+        prefix: &str,
+        depth: usize,
+        unborn: bool,
+        collapsed_folders: &HashSet<String>,
+        mono: &SharedString,
+        muted: Hsla,
+        muted_fg: Hsla,
+        primary: Hsla,
+        danger: Hsla,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let indent = px(8. + depth as f32 * 14.);
+        for (folder, child) in &node.folders {
+            let folder_path = if prefix.is_empty() {
+                (*folder).to_string()
+            } else {
+                format!("{prefix}/{folder}")
+            };
+            let folder_key = format!("{}:{folder_path}", kind.slug());
+            let collapsed = collapsed_folders.contains(&folder_key);
+            let fk_click = folder_key.clone();
+            let count = child.count();
+            out.push(
+                h_flex()
+                    .id(ElementId::from(format!(
+                        "change-folder:{}:{folder_key}",
+                        self.id
+                    )))
+                    .w_full()
+                    .pl(indent)
+                    .pr_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_xs()
+                    .hover(|s| s.bg(muted.opacity(0.5)))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        if !this.collapsed_change_folders.remove(&fk_click) {
+                            this.collapsed_change_folders.insert(fk_click.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().w(px(12.)).text_color(muted_fg).child(if collapsed {
+                        "▸"
+                    } else {
+                        "▾"
+                    }))
+                    .child(div().text_color(muted_fg).child("📁"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child((*folder).to_string()),
+                    )
+                    .child(div().text_color(muted_fg).child(format!("{count}")))
+                    .into_any_element(),
+            );
+            if !collapsed {
+                self.render_change_tree(
+                    kind,
+                    child,
+                    &folder_path,
+                    depth + 1,
+                    unborn,
+                    collapsed_folders,
+                    mono,
+                    muted,
+                    muted_fg,
+                    primary,
+                    danger,
+                    out,
+                    cx,
+                );
+            }
         }
-
-        for entry in entries {
-            section = section.child(self.render_change_row(
-                kind, entry, unborn, &mono, muted, muted_fg, primary, danger, cx,
+        for (leaf, entry) in &node.leaves {
+            out.push(self.render_change_row(
+                kind, entry, leaf, indent, unborn, mono, muted, muted_fg, primary, danger, cx,
             ));
         }
-        section.into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -330,6 +600,8 @@ impl RepoView {
         &self,
         kind: ChangeKind,
         entry: &StatusEntry,
+        display_name: &str,
+        indent: Pixels,
         unborn: bool,
         mono: &SharedString,
         muted: Hsla,
@@ -346,6 +618,10 @@ impl RepoView {
         };
         let selected = self.diff_selection.as_ref() == Some(&selection);
         let selection_click = selection.clone();
+        let dbl_path = path.clone();
+        let ctx_path = path.clone();
+        let repo_root = self.repo.read(cx).root.clone();
+        let entity = cx.entity();
 
         let mut row = h_flex()
             .id(ElementId::from(format!(
@@ -355,17 +631,193 @@ impl RepoView {
                 path
             )))
             .w_full()
-            .px_2()
+            .pl(indent)
+            .pr_2()
             .py_1()
             .rounded_md()
             .gap_2()
             .items_center()
             .cursor_pointer()
             .hover(|style| style.bg(muted.opacity(0.5)))
-            .on_click(cx.listener(move |this, _, _window, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _window, cx| {
+                if ev.click_count() >= 2 {
+                    let p = dbl_path.clone();
+                    match kind {
+                        ChangeKind::Staged => {
+                            this.run_simple_op_scoped(
+                                "取消暂存",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::unstage_files(&runner, &root, &[p], unborn)
+                                        .map_err(|err| err.to_string())
+                                },
+                            );
+                        }
+                        ChangeKind::Unstaged | ChangeKind::Untracked => {
+                            this.run_simple_op_scoped(
+                                "暂存文件",
+                                RefreshScope::STATUS,
+                                cx,
+                                move |runner, root| {
+                                    ops::stage_files(&runner, &root, &[p])
+                                        .map_err(|err| err.to_string())
+                                },
+                            );
+                        }
+                    }
+                    return;
+                }
+                this.inspector_mode = super::InspectorMode::Changes;
                 this.load_diff(selection_click.clone(), false, cx);
                 cx.notify();
-            }));
+            }))
+            .context_menu(move |menu, _window, _cx| {
+                let p_act = ctx_path.clone();
+                let p_del = ctx_path.clone();
+                let p_cp = ctx_path.clone();
+                let full_path = repo_root.join(&ctx_path);
+                let e_act = entity.clone();
+                let e_del = entity.clone();
+                let menu = match kind {
+                    ChangeKind::Staged => menu.item(
+                        PopupMenuItem::new("取消暂存 (Unstage)").on_click(move |_, _, cx| {
+                            let p = p_act.clone();
+                            e_act.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "取消暂存",
+                                    RefreshScope::STATUS,
+                                    cx,
+                                    move |runner, root| {
+                                        ops::unstage_files(&runner, &root, &[p], unborn)
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        }),
+                    ),
+                    ChangeKind::Unstaged => menu
+                        .item(PopupMenuItem::new("暂存 (Stage)").on_click(move |_, _, cx| {
+                            let p = p_act.clone();
+                            e_act.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "暂存文件",
+                                    RefreshScope::STATUS,
+                                    cx,
+                                    move |runner, root| {
+                                        ops::stage_files(&runner, &root, &[p])
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new("丢弃变更… (Discard)").on_click(
+                                move |_, window, cx| {
+                                    let entity = e_del.clone();
+                                    let p = p_del.clone();
+                                    dialogs::confirm_dialog(
+                                        window,
+                                        cx,
+                                        "丢弃工作区修改",
+                                        format!(
+                                            "确定丢弃 `{p}` 的未暂存修改吗？此操作不可撤销。"
+                                        ),
+                                        "丢弃",
+                                        true,
+                                        move |_, _, cx| {
+                                            let p = p.clone();
+                                            entity.update(cx, |this, cx| {
+                                                this.run_simple_op_scoped(
+                                                    "丢弃修改",
+                                                    RefreshScope::STATUS,
+                                                    cx,
+                                                    move |runner, root| {
+                                                        ops::discard_files(
+                                                            &runner,
+                                                            &root,
+                                                            &root,
+                                                            &[DiscardTarget {
+                                                                path: p,
+                                                                untracked: false,
+                                                            }],
+                                                        )
+                                                        .map_err(|err| err.to_string())
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                },
+                            ),
+                        ),
+                    ChangeKind::Untracked => menu
+                        .item(PopupMenuItem::new("暂存 (Stage)").on_click(move |_, _, cx| {
+                            let p = p_act.clone();
+                            e_act.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "暂存文件",
+                                    RefreshScope::STATUS,
+                                    cx,
+                                    move |runner, root| {
+                                        ops::stage_files(&runner, &root, &[p])
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new("删除文件… (Delete)").on_click(
+                                move |_, window, cx| {
+                                    let entity = e_del.clone();
+                                    let p = p_del.clone();
+                                    dialogs::confirm_dialog(
+                                        window,
+                                        cx,
+                                        "删除未追踪文件",
+                                        format!(
+                                            "确定删除未追踪文件 `{p}` 吗？文件将从磁盘移除，此操作不可撤销。"
+                                        ),
+                                        "删除",
+                                        true,
+                                        move |_, _, cx| {
+                                            let p = p.clone();
+                                            entity.update(cx, |this, cx| {
+                                                this.run_simple_op_scoped(
+                                                    "删除未追踪文件",
+                                                    RefreshScope::STATUS,
+                                                    cx,
+                                                    move |runner, root| {
+                                                        ops::discard_files(
+                                                            &runner,
+                                                            &root,
+                                                            &root,
+                                                            &[DiscardTarget {
+                                                                path: p,
+                                                                untracked: true,
+                                                            }],
+                                                        )
+                                                        .map_err(|err| err.to_string())
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                },
+                            ),
+                        ),
+                };
+                menu.separator()
+                    .item(PopupMenuItem::new("复制路径").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                    }))
+                    .item(
+                        PopupMenuItem::new("在文件管理器中显示").on_click(move |_, _, cx| {
+                            let platform = AppState::platform(cx);
+                            let _ = platform.reveal_in_file_manager(&full_path);
+                        }),
+                    )
+            });
         if selected {
             row = row.bg(primary.opacity(0.12));
         }
@@ -393,158 +845,8 @@ impl RepoView {
                     .child(format!("{orig} →")),
             );
         }
-        label = label.child(div().text_sm().truncate().child(path.clone()));
-        row = row.child(label);
-
-        match kind {
-            ChangeKind::Staged => {
-                let p = path.clone();
-                row = row.child(
-                    Button::new(format!("change-unstage:{:?}:{}", self.id, path))
-                        .ghost()
-                        .compact()
-                        .label("取消暂存")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let p = p.clone();
-                            this.run_simple_op_scoped(
-                                "取消暂存",
-                                RefreshScope::STATUS,
-                                cx,
-                                move |runner, root| {
-                                    ops::unstage_files(&runner, &root, &[p], unborn)
-                                        .map_err(|err| err.to_string())
-                                },
-                            );
-                        })),
-                );
-            }
-            ChangeKind::Unstaged => {
-                let p_stage = path.clone();
-                let p_discard = path.clone();
-                row = row
-                    .child(
-                        Button::new(format!("change-stage:{:?}:{}", self.id, path))
-                            .ghost()
-                            .compact()
-                            .label("暂存")
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                let p = p_stage.clone();
-                                this.run_simple_op_scoped(
-                                    "暂存文件",
-                                    RefreshScope::STATUS,
-                                    cx,
-                                    move |runner, root| {
-                                        ops::stage_files(&runner, &root, &[p])
-                                            .map_err(|err| err.to_string())
-                                    },
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("change-discard:{:?}:{}", self.id, path))
-                            .ghost()
-                            .compact()
-                            .label("丢弃")
-                            .on_click(cx.listener(move |_this, _, window, cx| {
-                                let entity = cx.entity();
-                                let p = p_discard.clone();
-                                dialogs::confirm_dialog(
-                                    window,
-                                    cx,
-                                    "丢弃工作区修改",
-                                    format!("确定丢弃 `{p}` 的未暂存修改吗？此操作不可撤销。"),
-                                    "丢弃",
-                                    true,
-                                    move |_, _, cx| {
-                                        let p = p.clone();
-                                        entity.update(cx, |this, cx| {
-                                            this.run_simple_op_scoped(
-                                                "丢弃修改",
-                                                RefreshScope::STATUS,
-                                                cx,
-                                                move |runner, root| {
-                                                    ops::discard_files(
-                                                        &runner,
-                                                        &root,
-                                                        &root,
-                                                        &[DiscardTarget {
-                                                            path: p,
-                                                            untracked: false,
-                                                        }],
-                                                    )
-                                                    .map_err(|err| err.to_string())
-                                                },
-                                            );
-                                        });
-                                    },
-                                );
-                            })),
-                    );
-            }
-            ChangeKind::Untracked => {
-                let p_stage = path.clone();
-                let p_delete = path.clone();
-                row = row
-                    .child(
-                        Button::new(format!("change-stage:{:?}:{}", self.id, path))
-                            .ghost()
-                            .compact()
-                            .label("暂存")
-                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                let p = p_stage.clone();
-                                this.run_simple_op_scoped(
-                                    "暂存文件",
-                                    RefreshScope::STATUS,
-                                    cx,
-                                    move |runner, root| {
-                                        ops::stage_files(&runner, &root, &[p])
-                                            .map_err(|err| err.to_string())
-                                    },
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("change-delete-untracked:{:?}:{}", self.id, path))
-                            .ghost()
-                            .compact()
-                            .label("删除")
-                            .on_click(cx.listener(move |_this, _, window, cx| {
-                                let entity = cx.entity();
-                                let p = p_delete.clone();
-                                dialogs::confirm_dialog(
-                                    window,
-                                    cx,
-                                    "删除未追踪文件",
-                                    format!("确定删除未追踪文件 `{p}` 吗？文件将从磁盘移除，此操作不可撤销。"),
-                                    "删除",
-                                    true,
-                                    move |_, _, cx| {
-                                        let p = p.clone();
-                                        entity.update(cx, |this, cx| {
-                                            this.run_simple_op_scoped(
-                                                "删除未追踪文件",
-                                                RefreshScope::STATUS,
-                                                cx,
-                                                move |runner, root| {
-                                                ops::discard_files(
-                                                    &runner,
-                                                    &root,
-                                                    &root,
-                                                    &[DiscardTarget {
-                                                        path: p,
-                                                        untracked: true,
-                                                    }],
-                                                )
-                                                .map_err(|err| err.to_string())
-                                            });
-                                        });
-                                    },
-                                );
-                            })),
-                    );
-            }
-        }
-        row.into_any_element()
+        label = label.child(div().text_sm().truncate().child(display_name.to_string()));
+        row.child(label).into_any_element()
     }
 
     fn render_commit_composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -572,6 +874,7 @@ impl RepoView {
             Button::new("composer-amend-cancel")
                 .outline()
                 .label("取消 Amend")
+                .tooltip("退出 Amend 模式并恢复之前输入的提交草稿")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.disable_amend(window, cx);
                 }))
@@ -579,6 +882,7 @@ impl RepoView {
             Button::new("composer-amend-enable")
                 .ghost()
                 .label("Amend 上次提交")
+                .tooltip("修改并追加当前暂存变更到上一次提交（git commit --amend）")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.enable_amend(window, cx);
                 }))
@@ -610,6 +914,7 @@ impl RepoView {
                         } else {
                             "签名 -S"
                         })
+                        .tooltip("开启或关闭 GPG / SSH 提交签名（git commit -S）")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sign_commit = !this.sign_commit;
                             cx.notify();
@@ -648,6 +953,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(label)
+                        .tooltip("点击复用该条历史提交信息")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let value = value.clone();
                             this.message_input.update(cx, |state, cx| {
@@ -664,6 +970,7 @@ impl RepoView {
         let commit_btn = Button::new("composer-commit")
             .primary()
             .label(commit_label)
+            .tooltip("将当前暂存区的变更提交到本地仓库（会先执行启用的 Pre-commit Hooks）")
             .loading(committing)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.do_commit(window, cx);
@@ -701,6 +1008,7 @@ impl RepoView {
                             .outline()
                             .compact()
                             .label("取消 Hook")
+                            .tooltip("中止正在执行的 Pre-commit Hooks 检查")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 if let Some(tok) = this.hook_cancel_token.take() {
                                     tok.cancel();

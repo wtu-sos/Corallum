@@ -367,6 +367,32 @@ fn all_refs_walk_includes_unmerged_branch_commits() {
     );
     assert!(all_ids.contains(&feature_second));
     assert!(all_ids.contains(&feature_first));
+
+    // Explicit tip list returns only commits reachable from the chosen tips.
+    let single_page = gix
+        .revwalk_page_for_tips(std::slice::from_ref(&feature_second), None, 1)
+        .expect("single tip page 1");
+    assert_eq!(single_page.commits.len(), 1);
+    let single_page_2 = gix
+        .revwalk_page_for_tips(&[], single_page.next_cursor.as_ref(), 10)
+        .expect("single tip page 2");
+    let single_ids: HashSet<String> = single_page
+        .commits
+        .into_iter()
+        .chain(single_page_2.commits)
+        .map(|commit| commit.id)
+        .collect();
+    assert!(single_ids.contains(&feature_second));
+    assert!(single_ids.contains(&feature_first));
+    assert!(single_ids.contains(&main_first));
+    assert!(!single_ids.contains(&main_second));
+
+    // Empty or invalid tips return an empty page cleanly.
+    let empty_page = gix
+        .revwalk_page_for_tips(&["not-an-oid".to_string()], None, 10)
+        .expect("invalid tip page");
+    assert!(empty_page.commits.is_empty());
+    assert!(empty_page.next_cursor.is_none());
 }
 
 #[test]
@@ -546,4 +572,131 @@ fn gix_handle_cache_evicts_lru_and_reopens_transparently() {
     assert_eq!(cache.len(), 11);
     cache.clear();
     assert!(cache.is_empty());
+}
+
+#[test]
+fn empty_gitmodules_skips_git_submodule_subprocess() {
+    let repo = TestRepo::init();
+    let _ = repo.commit_file("a.txt", "a\n", "first");
+    std::fs::write(repo.path().join(".gitmodules"), "# empty\n\n").expect("write .gitmodules");
+    let runner = corallum_core::CliRunner::new(corallum_platform::default_platform());
+    let submodules =
+        corallum_core::submodule::list_submodules(&runner, repo.path()).expect("list submodules");
+    assert!(submodules.is_empty());
+    assert_eq!(
+        runner.record_count(),
+        0,
+        "empty .gitmodules must not spawn git submodule"
+    );
+}
+
+#[test]
+fn zero_subprocess_remotes_stashes_signature_and_ref_cache() {
+    let repo = TestRepo::init();
+    let first = repo.commit_file("a.txt", "one\n", "first");
+    repo.git_ok(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.com/org/repo.git",
+    ]);
+    repo.git_ok(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        "git@example.com:org/repo.git",
+    ]);
+    repo.git_ok(&[
+        "remote",
+        "add",
+        "upstream",
+        "https://example.com/up/repo.git",
+    ]);
+    repo.git_ok(&["update-ref", "refs/remotes/origin/main", &first]);
+    repo.git_ok(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git_ok(&["tag", "-a", "v1.0", "-m", "annotated"]);
+
+    // Create two stashes (newest should be index 0).
+    std::fs::write(repo.path().join("a.txt"), "two\n").expect("modify");
+    repo.git_ok(&["stash", "push", "-m", "first stash"]);
+    std::fs::write(repo.path().join("a.txt"), "three\n").expect("modify");
+    repo.git_ok(&["stash", "push", "-m", "second stash"]);
+
+    let gix = GixRepo::discover(repo.path()).expect("discover");
+
+    // GixRepo::list_remotes matches sorted fetch/push URLs with fetch fallback.
+    let remotes = gix.list_remotes().expect("list remotes via gix");
+    assert_eq!(remotes.len(), 2);
+    assert_eq!(remotes[0].name, "origin");
+    assert_eq!(remotes[0].fetch_url, "https://example.com/org/repo.git");
+    assert_eq!(remotes[0].push_url, "git@example.com:org/repo.git");
+    assert_eq!(remotes[1].name, "upstream");
+    assert_eq!(remotes[1].fetch_url, "https://example.com/up/repo.git");
+    assert_eq!(remotes[1].push_url, "https://example.com/up/repo.git");
+
+    // list_stashes_fast matches ops::list_stashes newest-first.
+    let runner = corallum_core::CliRunner::new(corallum_platform::default_platform());
+    let fast_stashes = corallum_core::ops::list_stashes_fast(gix.common_dir()).expect("fast stash");
+    let cli_stashes = corallum_core::ops::list_stashes(&runner, repo.path()).expect("cli stash");
+    assert_eq!(fast_stashes, cli_stashes);
+    assert_eq!(fast_stashes.len(), 2);
+    assert!(fast_stashes[0].message.contains("second stash"));
+    assert!(fast_stashes[1].message.contains("first stash"));
+
+    // Unsigned commit reports has_gpg_signature == false.
+    assert!(!gix.has_gpg_signature(&first).expect("sig check"));
+
+    // Single-ref resolution works for direct and symbolic refs.
+    assert_eq!(
+        gix.resolve_ref_oid("refs/heads/main")
+            .expect("resolve main"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        gix.resolve_ref_oid("refs/remotes/origin/HEAD")
+            .expect("resolve symbolic"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        gix.resolve_ref_oid("refs/heads/does-not-exist")
+            .expect("resolve missing"),
+        None
+    );
+
+    // Direct-OID list_refs + symbolic ref + annotated tag peeling + cache invalidation.
+    let listing_1 = gix.list_refs().expect("list refs 1");
+    assert!(
+        listing_1
+            .remote_branches
+            .iter()
+            .any(|r| r.name == "origin/main" && r.target_oid.as_deref() == Some(first.as_str()))
+    );
+    assert!(
+        listing_1
+            .remote_branches
+            .iter()
+            .any(|r| r.name == "origin/HEAD" && r.target_oid.as_deref() == Some(first.as_str()))
+    );
+    assert!(
+        listing_1
+            .tags
+            .iter()
+            .any(|t| t.name == "v1.0" && t.target_oid.as_deref() == Some(first.as_str()))
+    );
+
+    let second = repo.commit_file("b.txt", "b\n", "second");
+    repo.git_ok(&["update-ref", "refs/remotes/origin/feature", &second]);
+    gix.invalidate_refs_cache();
+    let listing_2 = gix.list_refs().expect("list refs 2");
+    assert!(
+        listing_2
+            .remote_branches
+            .iter()
+            .any(|r| r.name == "origin/feature" && r.target_oid.as_deref() == Some(second.as_str()))
+    );
 }

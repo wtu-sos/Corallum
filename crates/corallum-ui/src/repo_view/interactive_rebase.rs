@@ -213,6 +213,7 @@ impl RepoView {
                             Button::new("irb-edit-msg-btn")
                                 .primary()
                                 .label("编辑提交信息并继续")
+                                .tooltip("打开提交信息编辑框，保存后继续 Rebase 流程")
                                 .on_click(cx.listener(move |_this, _, window, cx| {
                                     let entity = cx.entity();
                                     let fp = file_path_owned.clone();
@@ -244,6 +245,7 @@ impl RepoView {
                             Button::new("irb-edit-msg-cancel")
                                 .outline()
                                 .label("中止")
+                                .tooltip("中止当前交互式 Rebase 操作")
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     if let Some((_, tx, _)) = this.pending_commit_msg_cb.take() {
                                         let _ = tx.send(IpcDecision::Abort);
@@ -279,6 +281,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("+ break")
+                    .tooltip("在 Todo 末尾插入 break 断点指令以便暂停检查")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = &mut this.rebase_state {
                             st.todo.items.push(RebaseTodoItem {
@@ -295,6 +298,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("取消 Rebase")
+                    .tooltip("放弃编辑并中止本次交互式 Rebase")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = &mut this.rebase_state
                             && let Some(tx) = st.reply_tx.take()
@@ -311,6 +315,7 @@ impl RepoView {
                     .primary()
                     .compact()
                     .label("开始执行 Rebase")
+                    .tooltip("将当前 Todo 列表提交给 Git 并开始执行交互式 Rebase")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = &mut this.rebase_state {
                             let content = st.todo.serialize();
@@ -356,6 +361,7 @@ impl RepoView {
                         }
                         .compact()
                         .label(act.keyword())
+                        .tooltip(format!("将该提交操作设为 {}", act.keyword()))
                         .on_click(cx.listener(
                             move |this, _, _window, cx| {
                                 if let Some(st) = &mut this.rebase_state
@@ -399,6 +405,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("↑")
+                        .tooltip("将该提交在 Rebase 序列中向上移动一位")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             if let Some(st) = &mut this.rebase_state {
                                 st.todo.items.swap(idx, idx - 1);
@@ -413,6 +420,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("↓")
+                        .tooltip("将该提交在 Rebase 序列中向下移动一位")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             if let Some(st) = &mut this.rebase_state {
                                 st.todo.items.swap(idx, idx + 1);

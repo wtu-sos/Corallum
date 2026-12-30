@@ -151,12 +151,14 @@ impl RepoView {
                             Button::new("pc-fail-back")
                                 .outline()
                                 .label("返回编辑")
+                                .tooltip("关闭此弹窗并返回提交区继续修改文件")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("pc-fail-retry")
                                 .outline()
                                 .label("重新检查")
+                                .tooltip("重新执行所有启用的 Pre-commit Hooks 检查")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     entity_retry.update(cx, |view, cx| {
@@ -168,6 +170,7 @@ impl RepoView {
                             Button::new("pc-fail-skip")
                                 .primary()
                                 .label("跳过 Hook 本次直接提交")
+                                .tooltip("忽略本次 Pre-commit 检查失败并直接完成提交")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let msg = msg_skip.clone();

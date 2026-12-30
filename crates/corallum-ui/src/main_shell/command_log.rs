@@ -44,6 +44,7 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label(if self.log_expanded { "▾" } else { "▸" })
+                    .tooltip("展开或折叠 Git 命令执行日志面板")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.log_expanded = !this.log_expanded;
                         cx.notify();
@@ -67,6 +68,7 @@ impl MainShell {
                     } else {
                         "仅看错误"
                     })
+                    .tooltip("在全部命令记录与仅失败命令之间切换")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.log_errors_only = !this.log_errors_only;
                         cx.notify();
@@ -77,6 +79,7 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label("清空")
+                    .tooltip("清空内存中的命令执行日志记录")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         AppState::runner(cx).clear_records();
                         this.last_log_count = 0;
@@ -192,6 +195,7 @@ fn render_record_row(
                         .ghost()
                         .compact()
                         .label("复制")
+                        .tooltip("将该条命令完整参数复制到剪贴板")
                         .on_click(move |_, _window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_target.clone()));
                         }),

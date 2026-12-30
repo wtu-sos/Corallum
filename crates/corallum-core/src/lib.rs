@@ -24,6 +24,7 @@ pub mod operation_state;
 pub mod ops;
 pub mod patch;
 pub mod patch_io;
+pub mod perf_log;
 pub mod rebase_todo;
 pub mod search;
 pub mod stats;
@@ -78,7 +79,7 @@ pub use merge3::{
 pub use operation_state::{RepoOperationInfo, RepoOperationState, detect_operation_state};
 pub use ops::{
     CommitSignature, DiscardTarget, OpsError, RemoteInfo, SignatureStatus, StashEntry,
-    commit_signature, commit_with_options, parse_commit_signature,
+    commit_signature, commit_with_options, list_stashes_fast, parse_commit_signature,
 };
 pub use patch::{
     PatchError, PatchMode, apply_patch_bytes, build_hunk_patch, build_selected_lines_patch,
@@ -99,5 +100,6 @@ pub use submodule::{
     submodule_update, write_gitmodules,
 };
 pub use tree::{
-    BlobPreview, DEFAULT_MAX_BLOB_BYTES, TreeEntry, TreeEntryKind, list_tree_entries, read_blob,
+    BlobPreview, DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_SEARCH_ENTRIES, DEFAULT_MAX_SEARCH_RESULTS,
+    TreeEntry, TreeEntryKind, TreeSearchResult, list_tree_entries, read_blob, search_tree_entries,
 };

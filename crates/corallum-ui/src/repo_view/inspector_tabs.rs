@@ -2,15 +2,20 @@
 //! drillable Blame (`--porcelain`), and `gix`-backed Commit File Tree browser.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use corallum_core::blame;
-use corallum_core::tree::{self, DEFAULT_MAX_BLOB_BYTES, TreeEntryKind};
+use corallum_core::tree::{
+    self, DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_SEARCH_ENTRIES, DEFAULT_MAX_SEARCH_RESULTS,
+    TreeEntry, TreeEntryKind,
+};
 
 use super::{DiffSelection, InspectorMode, RepoView, format_timestamp};
 use crate::app_state::AppState;
@@ -96,9 +101,17 @@ impl RepoView {
         self.tree_loading = true;
         self.tree_preview = None;
         self.tree_preview_text = None;
+        self.tree_search_timer = None;
+        self.tree_search_seq = self.tree_search_seq.wrapping_add(1);
+        self.tree_search_results = None;
+        self.tree_search_truncated = false;
+        self.tree_search_loading = false;
         let gix_cache = AppState::gix_cache(cx);
         let key = self.repo.read(cx).repo_key.clone();
         let root = self.repo.read(cx).root.clone();
+        let active_query = self.tree_search_query.clone();
+        let commit_oid_bg = commit_oid.clone();
+        let dir_path_bg = dir_path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -106,7 +119,7 @@ impl RepoView {
                     let gix = gix_cache
                         .get_or_open(&key, &root)
                         .map_err(|err| err.to_string())?;
-                    tree::list_tree_entries(&gix, &commit_oid, &dir_path)
+                    tree::list_tree_entries(&gix, &commit_oid_bg, &dir_path_bg)
                         .map_err(|err| err.to_string())
                 })
                 .await;
@@ -120,7 +133,102 @@ impl RepoView {
             });
         })
         .detach();
+        if !active_query.is_empty() {
+            self.schedule_tree_search(commit_oid, dir_path, active_query, cx);
+        }
         cx.notify();
+    }
+
+    pub(super) fn on_tree_filter_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.tree_filter_input.read(cx).value().trim().to_string();
+        if query == self.tree_search_query {
+            return;
+        }
+        self.tree_search_query = query.clone();
+        self.tree_search_timer = None;
+        self.tree_search_seq = self.tree_search_seq.wrapping_add(1);
+        self.tree_search_results = None;
+        self.tree_search_truncated = false;
+        if query.is_empty() {
+            self.tree_search_loading = false;
+            cx.notify();
+            return;
+        }
+        if let Some(commit_oid) = self.selected_commit.clone() {
+            let dir_path = self.tree_dir.clone();
+            self.schedule_tree_search(commit_oid, dir_path, query, cx);
+        } else {
+            self.tree_search_loading = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn clear_tree_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree_search_query.clear();
+        self.tree_search_timer = None;
+        self.tree_search_seq = self.tree_search_seq.wrapping_add(1);
+        self.tree_search_results = None;
+        self.tree_search_truncated = false;
+        self.tree_search_loading = false;
+        self.tree_filter_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn schedule_tree_search(
+        &mut self,
+        commit_oid: String,
+        dir_path: String,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tree_search_seq = self.tree_search_seq.wrapping_add(1);
+        let seq = self.tree_search_seq;
+        self.tree_search_loading = true;
+        let gix_cache = AppState::gix_cache(cx);
+        let key = self.repo.read(cx).repo_key.clone();
+        let root = self.repo.read(cx).root.clone();
+        self.tree_search_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&key, &root)
+                        .map_err(|err| err.to_string())?;
+                    tree::search_tree_entries(
+                        &gix,
+                        &commit_oid,
+                        &dir_path,
+                        &query,
+                        DEFAULT_MAX_SEARCH_RESULTS,
+                        DEFAULT_MAX_SEARCH_ENTRIES,
+                    )
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tree_search_seq != seq {
+                    return;
+                }
+                this.tree_search_loading = false;
+                this.tree_search_timer = None;
+                match result {
+                    Ok(res) => {
+                        this.tree_search_results = Some(res.entries);
+                        this.tree_search_truncated = res.truncated;
+                    }
+                    Err(err) => {
+                        this.tree_search_results = Some(Vec::new());
+                        this.tree_search_truncated = false;
+                        this.notice = Some((format!("搜索文件树失败：{err}"), true));
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// Preview a blob at `file_path` inside `commit_oid` using `gix`.
@@ -210,7 +318,7 @@ impl RepoView {
                         .items_center()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.inspector_mode = InspectorMode::Details;
+                            this.inspector_mode = InspectorMode::Changes;
                             this.select_commit(cid.clone(), cx);
                             this.load_diff(
                                 DiffSelection::Commit {
@@ -290,6 +398,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("← 返回上层")
+                    .tooltip("返回上一次追溯前的 Blame 视图")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.blame_stack.pop();
                         this.open_blame(prev_path.clone(), prev_rev.clone(), false, cx);
@@ -335,6 +444,7 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .label(line.short_id.clone())
+                            .tooltip("在提交图与详情视图中跳转到该提交")
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.select_commit(cid.clone(), cx);
                             })),
@@ -359,6 +469,7 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .label("↑追溯")
+                            .tooltip("继续追溯该行在父提交中的更早修改来源")
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.open_blame(prev_file.clone(), Some(prev.clone()), true, cx);
                             })),
@@ -419,23 +530,101 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("↑ 上级")
+                    .tooltip("返回当前目录的上一级目录")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.load_tree_dir(oid.clone(), parent_dir.clone(), cx);
                     })),
             );
         }
 
+        let query = self.tree_search_query.clone();
+        let is_searching = !query.is_empty();
+        let (entries, show_full_path): (Vec<TreeEntry>, bool) = if is_searching {
+            if let Some(ref results) = self.tree_search_results {
+                (results.clone(), true)
+            } else {
+                let needle = query.to_lowercase();
+                let local = self
+                    .tree_entries
+                    .iter()
+                    .filter(|e| {
+                        e.name.to_lowercase().contains(&needle)
+                            || e.path.to_lowercase().contains(&needle)
+                    })
+                    .cloned()
+                    .collect();
+                (local, false)
+            }
+        } else {
+            (self.tree_entries.clone(), false)
+        };
+
+        let mut filter_bar = h_flex()
+            .w_full()
+            .px_2()
+            .pb_1p5()
+            .gap_1p5()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.tree_filter_input)),
+            );
+        if is_searching {
+            let count_label = if self.tree_search_loading {
+                "搜索中…".to_string()
+            } else if self.tree_search_truncated {
+                format!("{}+", entries.len())
+            } else {
+                format!("{}", entries.len())
+            };
+            filter_bar = filter_bar
+                .child(widgets::chip(count_label, muted.opacity(0.65), muted_fg))
+                .child(
+                    Button::new(format!("tree-filter-clear:{}", self.id))
+                        .ghost()
+                        .compact()
+                        .label("×")
+                        .tooltip("清空文件树搜索过滤条件")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_tree_filter(window, cx);
+                        })),
+                );
+        }
+
         let mut col = v_flex().w_full().gap_1().p_2();
-        if self.tree_loading {
+        if self.tree_loading && !is_searching {
             col = col.child(widgets::empty_hint("正在读取树对象…", muted_fg));
         } else {
-            let entries = self.tree_entries.clone();
+            if is_searching && self.tree_search_loading && entries.is_empty() {
+                col = col.child(widgets::empty_hint("正在递归搜索…", muted_fg));
+            } else if is_searching && entries.is_empty() {
+                col = col.child(widgets::empty_hint(
+                    format!("未找到匹配 “{query}” 的文件或目录。"),
+                    muted_fg,
+                ));
+            }
+            let dir_prefix = if self.tree_dir.is_empty() {
+                None
+            } else {
+                Some(format!("{}/", self.tree_dir))
+            };
             for (idx, entry) in entries.into_iter().enumerate() {
                 let oid = commit_oid.clone();
                 let path = entry.path.clone();
                 let is_dir = entry.kind == TreeEntryKind::Directory;
                 let icon = if is_dir { "📁" } else { "📄" };
                 let size_text = entry.size.map(|s| format!("{s} B")).unwrap_or_default();
+                let label_text = if show_full_path {
+                    dir_prefix
+                        .as_deref()
+                        .and_then(|prefix| entry.path.strip_prefix(prefix))
+                        .unwrap_or(entry.path.as_str())
+                        .to_string()
+                } else {
+                    entry.name
+                };
                 let hist_path = path.clone();
                 let blame_path = path.clone();
                 let mut row = h_flex()
@@ -448,8 +637,11 @@ impl RepoView {
                     .bg(muted.opacity(0.22))
                     .items_center()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if is_dir {
+                            if !this.tree_search_query.is_empty() {
+                                this.clear_tree_filter(window, cx);
+                            }
                             this.load_tree_dir(oid.clone(), path.clone(), cx);
                         } else {
                             this.load_tree_blob(oid.clone(), path.clone(), cx);
@@ -462,7 +654,7 @@ impl RepoView {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(entry.name),
+                            .child(label_text),
                     )
                     .child(div().text_xs().text_color(muted_fg).child(size_text));
                 if !is_dir {
@@ -472,6 +664,7 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label("历史")
+                                .tooltip("查看该文件的跨重命名提交历史")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.open_file_history(hist_path.clone(), cx);
                                 })),
@@ -481,12 +674,22 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label("Blame")
+                                .tooltip("查看该文件的逐行 Blame 归属")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.open_blame(blame_path.clone(), None, false, cx);
                                 })),
                         );
                 }
                 col = col.child(row);
+            }
+            if is_searching && self.tree_search_truncated {
+                col = col.child(widgets::empty_hint(
+                    format!(
+                        "仅显示前 {} 条匹配结果，请输入更精确的关键词。",
+                        DEFAULT_MAX_SEARCH_RESULTS
+                    ),
+                    muted_fg,
+                ));
             }
         }
 
@@ -528,6 +731,7 @@ impl RepoView {
                                 .outline()
                                 .compact()
                                 .label("另存为")
+                                .tooltip("将该历史版本的文件内容导出到本地磁盘")
                                 .on_click(cx.listener(move |_this, _, window, cx| {
                                     let save_preview = std::sync::Arc::clone(&save_preview);
                                     let suggested = save_name
@@ -566,6 +770,7 @@ impl RepoView {
             .size_full()
             .min_h_0()
             .child(header)
+            .child(filter_bar)
             .child(
                 div()
                     .flex_1()

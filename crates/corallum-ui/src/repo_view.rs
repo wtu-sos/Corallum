@@ -5,6 +5,7 @@
 //! tabs and windows.
 
 mod changes;
+mod commit_context_menu;
 mod graph;
 mod hunk_view;
 mod inspector;
@@ -74,8 +75,10 @@ pub enum CenterMode {
 /// Right-hand inspector tab mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorMode {
-    /// Selected commit details & Diff viewer / Hunk staging view.
+    /// Clean read-only commit details (metadata, full message, changed file summary).
     Details,
+    /// Dedicated commit/working-tree Changes pane (file list + full-height diff viewer).
+    Changes,
     /// Cross-rename File History (`git log --follow -M`).
     FileHistory,
     /// Drillable Blame (`git blame --porcelain`).
@@ -147,6 +150,10 @@ pub struct RepoView {
     pub repo: Entity<RepoEntity>,
     /// Current center mode.
     pub center_mode: CenterMode,
+    /// Display changed files as a collapsible folder tree instead of a flat list.
+    pub changes_tree_view: bool,
+    /// Folder keys collapsed inside the Changes tree view (`"<kind>:<dir>"`).
+    pub collapsed_change_folders: std::collections::HashSet<String>,
     /// Collapse state of sidebar sections.
     pub sidebar_sections: sidebar::SidebarSections,
     /// Inline live filter box at the top of the Fork-style sidebar.
@@ -175,6 +182,10 @@ pub struct RepoView {
     hunk_sizes: Rc<Vec<Size<Pixels>>>,
     /// Persistent scroll handle for the commit graph virtual list.
     graph_scroll_handle: VirtualListScrollHandle,
+    /// Persistent scroll handle for the left sidebar virtual list.
+    sidebar_scroll_handle: VirtualListScrollHandle,
+    /// Cached flattened row model for the left sidebar.
+    sidebar_cache: Option<sidebar::SidebarCache>,
     /// Persistent scroll handle for the hunk staging virtual list.
     hunk_scroll_handle: VirtualListScrollHandle,
     /// Whether a diff request is in flight.
@@ -245,6 +256,14 @@ pub struct RepoView {
     /// Commit File Tree tab state.
     pub tree_dir: String,
     pub tree_entries: Vec<TreeEntry>,
+    pub tree_filter_input: Entity<InputState>,
+    pub tree_search_query: String,
+    pub tree_search_results: Option<Vec<TreeEntry>>,
+    pub tree_search_truncated: bool,
+    pub tree_search_loading: bool,
+    tree_search_seq: u64,
+    tree_search_timer: Option<Task<()>>,
+    _tree_filter_sub: Subscription,
     pub tree_preview: Option<Arc<BlobPreview>>,
     /// Pre-decoded preview snippet (first 400 lines) computed off the UI thread.
     pub tree_preview_text: Option<String>,
@@ -264,6 +283,8 @@ pub struct RepoView {
     pub stats_loading: bool,
     /// Cancellation handle for an active pre-commit hook run.
     pub hook_cancel_token: Option<corallum_core::cli::CancellationToken>,
+    /// Open state of the Fork-style commit graph right-click context menu.
+    pub commit_menu: Option<commit_context_menu::CommitContextMenuState>,
     _repo_sub: Subscription,
 }
 
@@ -277,6 +298,11 @@ impl RepoView {
         let filter_author_input = cx.new(|cx| InputState::new(window, cx).placeholder("作者"));
         let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径"));
         let sidebar_filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let tree_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件或目录…"));
+        let tree_filter_sub = cx.observe(&tree_filter_input, |this, _, cx| {
+            this.on_tree_filter_changed(cx)
+        });
         let history = {
             let key = repo.read(cx).root.clone();
             let platform = AppState::platform(cx);
@@ -292,6 +318,8 @@ impl RepoView {
             id: NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed),
             repo,
             center_mode: CenterMode::Graph,
+            changes_tree_view: false,
+            collapsed_change_folders: std::collections::HashSet::new(),
             sidebar_sections: sidebar::SidebarSections::default(),
             sidebar_filter_input,
             selected_commit: None,
@@ -306,6 +334,8 @@ impl RepoView {
             hunk_rows: Vec::new(),
             hunk_sizes: Rc::new(Vec::new()),
             graph_scroll_handle: VirtualListScrollHandle::new(),
+            sidebar_scroll_handle: VirtualListScrollHandle::new(),
+            sidebar_cache: None,
             hunk_scroll_handle: VirtualListScrollHandle::new(),
             diff_loading: false,
             diff_error: None,
@@ -348,6 +378,14 @@ impl RepoView {
             blame_stack: Vec::new(),
             tree_dir: String::new(),
             tree_entries: Vec::new(),
+            tree_filter_input,
+            tree_search_query: String::new(),
+            tree_search_results: None,
+            tree_search_truncated: false,
+            tree_search_loading: false,
+            tree_search_seq: 0,
+            tree_search_timer: None,
+            _tree_filter_sub: tree_filter_sub,
             tree_preview: None,
             tree_preview_text: None,
             tree_loading: false,
@@ -359,6 +397,7 @@ impl RepoView {
             repo_stats: None,
             stats_loading: false,
             hook_cancel_token: None,
+            commit_menu: None,
             _repo_sub: repo_sub,
         };
         view.sync_with_repo(cx);
@@ -544,13 +583,25 @@ impl RepoView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let mut total_span = corallum_core::perf_log::PerfSpan::start(
+                        "commit",
+                        format!("select_commit({})", &oid_bg[..oid_bg.len().min(7)]),
+                    );
                     let gix = gix_cache
                         .get_or_open(&repo_key, &root)
                         .map_err(|err| format!("打开仓库失败：{err}"))?;
+                    let s_detail = corallum_core::perf_log::PerfSpan::start_threshold(
+                        "commit",
+                        "get_commit",
+                        5.0,
+                    );
                     let detail = gix
                         .get_commit(&oid_bg)
                         .map_err(|err| format!("读取提交详情失败：{err}"))?;
+                    drop(s_detail);
                     let first_parent = detail.parent_ids.first().map(String::as_str);
+                    let mut s_files =
+                        corallum_core::perf_log::PerfSpan::start("commit", "commit_changed_files");
                     let changes = diff::commit_changed_files_with_parent(
                         &runner,
                         &root,
@@ -558,7 +609,22 @@ impl RepoView {
                         Some(first_parent),
                     )
                     .map_err(|err| format!("读取提交文件列表失败：{err}"))?;
-                    let signature = ops::commit_signature(&runner, &root, &oid_bg).ok();
+                    s_files.set_detail(format!("files={}", changes.len()));
+                    drop(s_files);
+                    let signature = if gix.has_gpg_signature(&oid_bg).unwrap_or(true) {
+                        let s_sig =
+                            corallum_core::perf_log::PerfSpan::start("commit", "commit_signature");
+                        let sig = ops::commit_signature(&runner, &root, &oid_bg).ok();
+                        drop(s_sig);
+                        sig
+                    } else {
+                        Some(ops::CommitSignature {
+                            status: ops::SignatureStatus::None,
+                            signer: String::new(),
+                            key: String::new(),
+                        })
+                    };
+                    total_span.set_detail(format!("files={}", changes.len()));
                     Ok::<_, String>((detail, changes, signature))
                 })
                 .await;
@@ -643,24 +709,42 @@ impl RepoView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    let mut diff_span = corallum_core::perf_log::PerfSpan::start(
+                        "diff",
+                        format!("load_diff(force_full={force_full})"),
+                    );
                     let file_diff = match selection_bg {
                         DiffSelection::Commit { commit_id, path } => {
+                            diff_span.set_detail(format!(
+                                "commit={} path={}",
+                                &commit_id[..commit_id.len().min(7)],
+                                path
+                            ));
                             let parent_ref = known_parent.as_ref().map(|opt| opt.as_deref());
                             diff::commit_file_diff_with_parent(
                                 &runner, &root, &commit_id, &path, parent_ref, &options,
                             )
                         }
                         DiffSelection::Staged(path) => {
+                            diff_span.set_detail(format!("staged path={path}"));
                             diff::staged_file_diff(&runner, &root, &path, &options)
                         }
                         DiffSelection::Unstaged(path) => {
+                            diff_span.set_detail(format!("unstaged path={path}"));
                             diff::unstaged_file_diff(&runner, &root, &path, &options)
                         }
                         DiffSelection::Untracked(path) => {
+                            diff_span.set_detail(format!("untracked path={path}"));
                             diff::untracked_file_diff(&root, &path, &options)
                         }
                     }
                     .map_err(|err| err.to_string())?;
+                    drop(diff_span);
+                    let _parse_span = corallum_core::perf_log::PerfSpan::start_threshold(
+                        "diff",
+                        "parse_diff_in_background",
+                        5.0,
+                    );
                     Ok::<_, String>(parse_diff_in_background(file_diff))
                 })
                 .await;
@@ -759,6 +843,7 @@ impl RepoView {
         let refresh_btn = Button::new("repo-refresh")
             .ghost()
             .label(if busy { "同步中…" } else { "刷新" })
+            .tooltip("重新读取工作区状态、分支、提交图、Stash 与子模块")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.repo
@@ -767,16 +852,19 @@ impl RepoView {
         let fetch_btn = Button::new("repo-fetch")
             .ghost()
             .label("Fetch")
+            .tooltip("从远程仓库拉取最新提交与引用（不修改本地工作区）")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Fetch, cx)));
         let pull_btn = Button::new("repo-pull")
             .ghost()
             .label("Pull")
+            .tooltip("从远程仓库拉取并合并到当前分支")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Pull, cx)));
         let push_btn = Button::new("repo-push")
             .ghost()
             .label("Push")
+            .tooltip("将当前分支的本地提交推送到远程仓库")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Push, cx)));
         let reveal_btn = Button::new("repo-reveal")
@@ -850,6 +938,7 @@ impl RepoView {
         } else {
             "更多 ▾"
         })
+        .tooltip("展开或收起低频工具栏（Git Flow、LFS、补丁、归档）")
         .on_click(cx.listener(|this, _, _window, cx| {
             this.repo_tools_open = !this.repo_tools_open;
             cx.notify();
@@ -872,6 +961,7 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .label("应用补丁")
+                .tooltip("使用 git am 将 .patch 补丁文件应用到当前分支")
                 .on_click(cx.listener(|_this, _, window, cx| {
                     let entity = cx.entity();
                     dialogs::prompt_input_dialog(
@@ -901,6 +991,7 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .label("导出归档")
+                .tooltip("将当前选中提交（或 HEAD）导出为 Zip 归档文件")
                 .on_click(cx.listener(|this, _, window, cx| {
                     let entity = cx.entity();
                     let rev = this
@@ -942,6 +1033,7 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .label("Git Flow")
+                .tooltip("打开 Git Flow 分支工作流对话框（Feature / Release / Hotfix）")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_git_flow_dialog(window, cx);
                 }));
@@ -949,6 +1041,7 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .label("LFS")
+                .tooltip("打开 Git LFS 管理对话框（状态、追踪规则与文件锁）")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_lfs_dialog(window, cx);
                 }));
@@ -1028,6 +1121,7 @@ impl RepoView {
                             .primary()
                             .compact()
                             .label("Good")
+                            .tooltip("标记当前 Bisect 提交为正常（git bisect good）")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.run_simple_op("Bisect Good", cx, |runner, root| {
                                     bisect::bisect_good(&runner, &root, None)
@@ -1041,6 +1135,7 @@ impl RepoView {
                             .outline()
                             .compact()
                             .label("Bad")
+                            .tooltip("标记当前 Bisect 提交为异常（git bisect bad）")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.run_simple_op("Bisect Bad", cx, |runner, root| {
                                     bisect::bisect_bad(&runner, &root, None)
@@ -1054,6 +1149,7 @@ impl RepoView {
                             .outline()
                             .compact()
                             .label("Skip")
+                            .tooltip("跳过当前难以判断的 Bisect 提交（git bisect skip）")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.run_simple_op("Bisect Skip", cx, |runner, root| {
                                     bisect::bisect_skip(&runner, &root, None)
@@ -1069,6 +1165,7 @@ impl RepoView {
                         .primary()
                         .compact()
                         .label(i18n::t(lang, "op.continue"))
+                        .tooltip("继续执行当前暂停的合并/变基/拣选/回退操作")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let git_dir = git_cont.clone();
                             this.run_simple_op("Continue", cx, move |runner, root| {
@@ -1085,6 +1182,7 @@ impl RepoView {
                         .outline()
                         .compact()
                         .label(i18n::t(lang, "op.skip"))
+                        .tooltip("跳过当前冲突提交并继续后续步骤")
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let git_dir = git_skip.clone();
                             this.run_simple_op("Skip", cx, move |runner, root| {
@@ -1100,6 +1198,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label(i18n::t(lang, "op.abort"))
+                    .tooltip("中止当前进行中的操作并尽量恢复到开始前状态")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         let git_dir = git_abort.clone();
                         this.run_simple_op("Abort", cx, move |runner, root| {
@@ -1136,6 +1235,7 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .label("×")
+                .tooltip("关闭此提示信息")
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.notice = None;
                     cx.notify();
@@ -1289,12 +1389,15 @@ impl RepoView {
                 } else {
                     Button::new(format!("center-filter-toggle:{}", self.id)).ghost()
                 };
-                row.child(btn.compact().label("筛选").on_click(cx.listener(
-                    |this, _, _window, cx| {
-                        this.filter_open = !this.filter_open;
-                        cx.notify();
-                    },
-                )))
+                row.child(
+                    btn.compact()
+                        .label("筛选")
+                        .tooltip("展开或折叠提交图搜索与筛选栏")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.filter_open = !this.filter_open;
+                            cx.notify();
+                        })),
+                )
             });
 
         let body = match self.center_mode {
@@ -1319,34 +1422,44 @@ impl RepoView {
 }
 
 impl Render for RepoView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _render_span =
+            corallum_core::perf_log::PerfSpan::start_threshold("render", "RepoView::render", 8.0);
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
+        let context_menu = self.render_commit_context_menu(window, cx);
 
-        v_flex()
+        div()
+            .relative()
             .size_full()
             .min_h_0()
-            .bg(bg)
-            .text_color(fg)
-            .child(self.render_toolbar(cx))
             .child(
-                div().w_full().flex_1().min_h_0().child(
-                    h_resizable(("repo-panes", self.id))
-                        .child(
-                            resizable_panel()
-                                .size(px(268.))
-                                .size_range(px(180.)..px(420.))
-                                .child(self.render_sidebar(cx)),
-                        )
-                        .child(resizable_panel().child(self.render_center(cx)))
-                        .child(
-                            resizable_panel()
-                                .size(px(480.))
-                                .size_range(px(300.)..px(900.))
-                                .child(self.render_inspector(cx)),
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .bg(bg)
+                    .text_color(fg)
+                    .child(self.render_toolbar(cx))
+                    .child(
+                        div().w_full().flex_1().min_h_0().child(
+                            h_resizable(("repo-panes", self.id))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(268.))
+                                        .size_range(px(180.)..px(420.))
+                                        .child(self.render_sidebar(cx)),
+                                )
+                                .child(resizable_panel().child(self.render_center(cx)))
+                                .child(
+                                    resizable_panel()
+                                        .size(px(480.))
+                                        .size_range(px(300.)..px(900.))
+                                        .child(self.render_inspector(cx)),
+                                ),
                         ),
-                ),
+                    ),
             )
+            .when_some(context_menu, |root, menu| root.child(menu))
     }
 }
 

@@ -62,6 +62,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("刷新 Reflog")
+                    .tooltip("重新读取 HEAD 的 Reflog 引用日志记录")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.load_reflog(cx);
                         cx.notify();
@@ -121,6 +122,7 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .label("建分支")
+                            .tooltip("从该 Reflog 历史提交创建新分支以恢复记录")
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 let entity = cx.entity();
                                 let oid = oid_branch.clone();
@@ -153,6 +155,7 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .label("Hard Reset")
+                            .tooltip("将 HEAD 与工作区强制重置到该 Reflog 提交（丢弃未提交修改）")
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                 let entity = cx.entity();
                                 let oid = oid_reset.clone();

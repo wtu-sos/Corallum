@@ -56,6 +56,9 @@ pub fn list_submodules(
     repo_path: &Path,
 ) -> Result<Vec<SubmoduleInfo>, CliError> {
     let url_map = parse_gitmodules_urls(&read_gitmodules(repo_path).unwrap_or_default());
+    if url_map.is_empty() {
+        return Ok(Vec::new());
+    }
     let output = runner.run(CliRequest::read(
         repo_path.to_path_buf(),
         ["submodule", "status", "--recursive"],

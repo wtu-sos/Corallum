@@ -2,7 +2,7 @@ param(
     [string]$Version = "0.1.0",
     [string]$BinaryPath = "target\release\corallum.exe",
     [string]$OutDir = "dist",
-    [string]$ReleaseBaseUrl = "https://github.com/corallum/corallum/releases/download/v$Version"
+    [string]$ReleaseBaseUrl = "https://github.com/wtu-sos/Corallum/releases/download/v$Version"
 )
 
 $ErrorActionPreference = "Stop"

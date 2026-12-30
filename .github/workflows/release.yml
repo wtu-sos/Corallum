@@ -10,7 +10,33 @@ permissions:
   contents: write
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and verify version
+        id: ver
+        shell: bash
+        run: |
+          CARGO_VER=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$CARGO_VER" ]; then
+            echo "Failed to read [workspace.package] version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VER" != "$CARGO_VER" ]; then
+              echo "Tag version ($TAG_VER) does not match Cargo.toml version ($CARGO_VER)" >&2
+              exit 1
+            fi
+          fi
+          echo "version=$CARGO_VER" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $CARGO_VER"
+
   build:
+    needs: validate
     strategy:
       matrix:
         include:
@@ -37,20 +63,42 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}".TrimStart('v')
-          if (-not $ver -or $ver -eq 'main') { $ver = '0.1.0' }
-          ./installer/windows/package-portable.ps1 -Version $ver
+          $ver = "${{ needs.validate.outputs.version }}"
+          $baseUrl = "https://github.com/${{ github.repository }}/releases/download/v$ver"
+          ./installer/windows/package-portable.ps1 -Version $ver -ReleaseBaseUrl $baseUrl
       - name: Package macOS Bundle
         if: runner.os == 'macOS'
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          ./installer/macos/bundle.sh "${VER:-0.1.0}"
+        run: ./installer/macos/bundle.sh "${{ needs.validate.outputs.version }}"
       - name: Package Linux Tarball
         if: runner.os == 'Linux'
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          ./installer/linux/package.sh "${VER:-0.1.0}"
+        run: ./installer/linux/package.sh "${{ needs.validate.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: corallum-${{ matrix.target }}
-          path: dist/*
+          path: |
+            dist/*.zip
+            dist/*.dmg
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/SHA256SUMS.txt
+            dist/latest.json
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List release assets
+        run: ls -la artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: artifacts/*

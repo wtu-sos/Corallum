@@ -68,6 +68,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("重新统计")
+                    .tooltip("重新遍历 HEAD 历史并更新贡献者与提交趋势统计")
                     .on_click(cx.listener(|this, _, _window, cx| this.load_stats(cx))),
             );
 

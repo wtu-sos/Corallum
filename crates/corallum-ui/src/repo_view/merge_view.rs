@@ -255,6 +255,7 @@ impl RepoView {
                         } else {
                             "显示 Base"
                         })
+                        .tooltip("显示或隐藏中间的共同祖先（Base :1:）对比列")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(s) = &mut this.merge_view {
                                 s.show_base = !s.show_base;
@@ -271,6 +272,7 @@ impl RepoView {
                         } else {
                             "忽略空白: 关"
                         })
+                        .tooltip("在三方差异比对中忽略水平空白差异（不改变写回内容）")
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(opts) = this.merge_view.as_ref().map(|s| {
                                 let mut opts = s.doc.options;
@@ -290,6 +292,7 @@ impl RepoView {
                         } else {
                             "忽略 EOL: 关"
                         })
+                        .tooltip("在三方差异比对中忽略 CRLF / LF 换行差异（写回保持原换行）")
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(opts) = this.merge_view.as_ref().map(|s| {
                                 let mut opts = s.doc.options;
@@ -305,6 +308,7 @@ impl RepoView {
                         .primary()
                         .compact()
                         .label("保存并标记已解决")
+                        .tooltip("将底部合并结果写入文件并执行 git add 标记冲突已解决")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             let Some(s) = &this.merge_view else {
                                 return;
@@ -381,6 +385,9 @@ impl RepoView {
                                         Button::new("m3-md-keep")
                                             .primary()
                                             .label("保留修改后的文件 (git add)")
+                                            .tooltip(
+                                                "解决 Modify/Delete 冲突：保留该文件并标记已解决",
+                                            )
                                             .on_click(cx.listener(move |this, _, _window, cx| {
                                                 let p = p_keep.clone();
                                                 this.run_simple_op(
@@ -412,6 +419,9 @@ impl RepoView {
                                         Button::new("m3-md-delete")
                                             .outline()
                                             .label("接受删除 (git rm)")
+                                            .tooltip(
+                                                "解决 Modify/Delete 冲突：删除该文件并标记已解决",
+                                            )
                                             .on_click(cx.listener(move |this, _, _window, cx| {
                                                 let p = p_del.clone();
                                                 this.run_simple_op(
@@ -488,6 +498,7 @@ impl RepoView {
                                         Button::new("m3-bin-ours")
                                             .primary()
                                             .label("保留 Ours")
+                                            .tooltip("采纳本地二进制版本（:2: Ours）并标记已解决")
                                             .on_click(cx.listener(move |this, _, _window, cx| {
                                                 let p = p_ours.clone();
                                                 this.run_simple_op(
@@ -513,6 +524,7 @@ impl RepoView {
                                         Button::new("m3-bin-theirs")
                                             .outline()
                                             .label("保留 Theirs")
+                                            .tooltip("采纳对方二进制版本（:3: Theirs）并标记已解决")
                                             .on_click(cx.listener(move |this, _, _window, cx| {
                                                 let p = p_theirs.clone();
                                                 this.run_simple_op(
@@ -634,6 +646,7 @@ impl RepoView {
                         .outline()
                         .compact()
                         .label("Ours")
+                        .tooltip("该冲突块仅采用 Ours 版本")
                         .on_click(cx.listener(res_ours)),
                 )
                 .child(
@@ -641,6 +654,7 @@ impl RepoView {
                         .outline()
                         .compact()
                         .label("Theirs")
+                        .tooltip("该冲突块仅采用 Theirs 版本")
                         .on_click(cx.listener(res_theirs)),
                 )
                 .child(
@@ -648,6 +662,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("双方(O先)")
+                        .tooltip("该冲突块保留双方内容（Ours 在前，Theirs 在后）")
                         .on_click(cx.listener(res_both_o)),
                 )
                 .child(
@@ -655,6 +670,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("双方(T先)")
+                        .tooltip("该冲突块保留双方内容（Theirs 在前，Ours 在后）")
                         .on_click(cx.listener(res_both_t)),
                 );
         }

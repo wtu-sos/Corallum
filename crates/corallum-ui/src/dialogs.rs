@@ -106,6 +106,103 @@ pub fn prompt_input_dialog(
     });
 }
 
+/// Open a modal dialog with a single-line directory path input, a native
+/// "浏览…" folder picker button, and OK / Cancel buttons.
+///
+/// `on_submit` receives the trimmed input value when the user confirms.
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_directory_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    placeholder: &'static str,
+    initial: Option<&str>,
+    picker_prompt: impl Into<SharedString>,
+    ok_label: impl Into<SharedString>,
+    on_submit: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let title = title.into();
+    let description = description.into();
+    let picker_prompt = picker_prompt.into();
+    let ok_label = ok_label.into();
+    let initial = initial.map(ToOwned::to_owned);
+    let input = cx.new(|cx| {
+        let state = InputState::new(window, cx).placeholder(placeholder);
+        match initial {
+            Some(value) => state.default_value(value),
+            None => state,
+        }
+    });
+    let on_submit: InputSubmitHandler = Arc::new(on_submit);
+
+    let content_input = input.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let content_input = content_input.clone();
+        let description = description.clone();
+        let picker_prompt = picker_prompt.clone();
+        dialog
+            .title(title.clone())
+            .width(px(500.))
+            .content(move |content, _, _| {
+                let browse_input = content_input.clone();
+                let prompt = picker_prompt.clone();
+                content.child(
+                    v_flex()
+                        .gap_2()
+                        .w_full()
+                        .child(div().text_sm().child(description.clone()))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(div().flex_1().min_w_0().child(Input::new(&content_input)))
+                                .child(
+                                    Button::new("corallum-dialog-browse")
+                                        .outline()
+                                        .label("浏览…")
+                                        .tooltip("打开系统目录选择对话框")
+                                        .on_click(move |_, window, cx| {
+                                            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                                files: false,
+                                                directories: true,
+                                                multiple: false,
+                                                prompt: Some(prompt.clone()),
+                                            });
+                                            let input = browse_input.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    if let Ok(Ok(Some(paths))) = receiver.await
+                                                        && let Some(path) = paths.into_iter().next()
+                                                    {
+                                                        let text = path.display().to_string();
+                                                        let _ = cx.update(|window, cx| {
+                                                            input.update(cx, |state, cx| {
+                                                                state.set_value(
+                                                                    text.as_str(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                        }),
+                                ),
+                        ),
+                )
+            })
+            .footer(dialog_footer(
+                ok_label.clone(),
+                input.clone(),
+                Arc::clone(&on_submit),
+                ButtonVariant::Primary,
+            ))
+    });
+}
+
 fn dialog_footer(
     ok_label: SharedString,
     input: Entity<InputState>,
@@ -120,6 +217,7 @@ fn dialog_footer(
             Button::new("corallum-dialog-cancel")
                 .outline()
                 .label("取消")
+                .tooltip("取消操作并关闭对话框")
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
                 }),
@@ -128,6 +226,7 @@ fn dialog_footer(
             Button::new("corallum-dialog-ok")
                 .with_variant(ok_variant)
                 .label(ok_label)
+                .tooltip("确认当前输入并执行操作")
                 .on_click(move |_, window, cx| {
                     let value = input.read(cx).value().trim().to_string();
                     on_submit(value, window, cx);

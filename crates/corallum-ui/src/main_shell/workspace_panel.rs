@@ -25,6 +25,11 @@ impl MainShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let _wp_span = corallum_core::perf_log::PerfSpan::start_threshold(
+            "render",
+            "render_workspace_panel",
+            4.0,
+        );
         let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
@@ -78,6 +83,7 @@ impl MainShell {
                         .ghost()
                         .compact()
                         .label("+组")
+                        .tooltip("在当前工作区中新建仓库分组")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_create_group_dialog(window, cx);
                         })),
@@ -87,6 +93,7 @@ impl MainShell {
                         .ghost()
                         .compact()
                         .label("+库")
+                        .tooltip("向当前工作区添加一个本地 Git 仓库")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_add_repo_to_workspace_dialog(window, cx);
                         })),
@@ -126,6 +133,7 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label(format!("{arrow} {} ({})", group.name, members.len()))
+                            .tooltip("折叠或展开该仓库分组")
                             .on_click(cx.listener(move |_this, _, _window, cx| {
                                 let _ = cx
                                     .global_mut::<AppState>()
@@ -296,6 +304,7 @@ impl MainShell {
                 .ghost()
                 .compact()
                 .label(if entry.pinned { "★" } else { "☆" })
+                .tooltip("固定或取消固定该仓库（固定后保留实时文件监听）")
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     if let Some(id) = ws_id {
                         let _ = cx
@@ -317,6 +326,7 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label(i18n::t(lang, "ws.new_win"))
+                    .tooltip("在独立的新窗口中打开该仓库")
                     .on_click(move |_, _window, cx| {
                         super::open_secondary_window_for(cx, Some(win_path.clone()));
                     }),
@@ -337,6 +347,7 @@ impl MainShell {
                         .outline()
                         .compact()
                         .label(i18n::t(lang, "ws.clone"))
+                        .tooltip("根据工作区记录的远端地址一键克隆缺失仓库")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.start_clone_missing_repo(
                                 url.clone(),

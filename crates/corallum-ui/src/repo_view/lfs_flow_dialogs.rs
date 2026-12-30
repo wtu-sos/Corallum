@@ -38,6 +38,7 @@ impl RepoView {
                                 Button::new("gf-init")
                                     .primary()
                                     .label("初始化 Git Flow")
+                                    .tooltip("按默认分支规范在当前仓库初始化 Git Flow")
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_init.update(cx, |view, cx| {
@@ -51,7 +52,7 @@ impl RepoView {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(Button::new("gf-feat-s").outline().label("Start Feature").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-feat-s").outline().label("Start Feature").tooltip("基于 develop 创建并切换到新的 Feature 分支").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_fs.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Start Feature", "输入 Feature 名称：", "login", None, "创建", false, move |name, _, cx| {
@@ -62,7 +63,7 @@ impl RepoView {
                                             }));
                                         });
                                     }))
-                                    .child(Button::new("gf-feat-f").outline().label("Finish Feature").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-feat-f").outline().label("Finish Feature").tooltip("将当前 Feature 分支合并回 develop 并清理").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_ff.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Finish Feature", "输入要完成的 Feature 名称：", "login", None, "完成并合并", false, move |name, _, cx| {
@@ -77,7 +78,7 @@ impl RepoView {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(Button::new("gf-rel-s").outline().label("Start Release").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-rel-s").outline().label("Start Release").tooltip("基于 develop 创建新的 Release 发布分支").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_rs.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Start Release", "输入版本号：", "1.0.0", None, "创建", false, move |ver, _, cx| {
@@ -88,7 +89,7 @@ impl RepoView {
                                             }));
                                         });
                                     }))
-                                    .child(Button::new("gf-rel-f").outline().label("Finish Release").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-rel-f").outline().label("Finish Release").tooltip("完成 Release 并合并到主分支与 develop").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_rf.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Finish Release", "输入要发布的版本号：", "1.0.0", None, "发布并打标签", false, move |ver, _, cx| {
@@ -103,7 +104,7 @@ impl RepoView {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(Button::new("gf-hot-s").outline().label("Start Hotfix").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-hot-s").outline().label("Start Hotfix").tooltip("基于主分支创建紧急修复 Hotfix 分支").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_hs.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Start Hotfix", "输入热修复版本号：", "1.0.1", None, "创建", false, move |ver, _, cx| {
@@ -114,7 +115,7 @@ impl RepoView {
                                             }));
                                         });
                                     }))
-                                    .child(Button::new("gf-hot-f").outline().label("Finish Hotfix").on_click(move |_, window, cx| {
+                                    .child(Button::new("gf-hot-f").outline().label("Finish Hotfix").tooltip("完成 Hotfix 并合并回主分支与 develop").on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         let e = e_hf.clone();
                                         dialogs::prompt_input_dialog(window, cx, "Finish Hotfix", "输入要完成的热修复版本号：", "1.0.1", None, "完成并打标签", false, move |ver, _, cx| {
@@ -132,7 +133,7 @@ impl RepoView {
                     h_flex()
                         .w_full()
                         .justify_end()
-                        .child(Button::new("gf-close").outline().label("关闭").on_click(|_, w, cx| w.close_dialog(cx)))
+                        .child(Button::new("gf-close").outline().label("关闭").tooltip("关闭 Git Flow 对话框").on_click(|_, w, cx| w.close_dialog(cx)))
                         .into_any_element(),
                 )
         });
@@ -185,6 +186,7 @@ impl RepoView {
                                     .primary()
                                     .compact()
                                     .label("LFS Pull")
+                                    .tooltip("下载当前签出版本所需的全部 Git LFS 大文件")
                                     .on_click(move |_, w, cx| {
                                         w.close_dialog(cx);
                                         e_pull.update(cx, |v, cx| {
@@ -199,6 +201,7 @@ impl RepoView {
                                     .outline()
                                     .compact()
                                     .label("LFS Fetch")
+                                    .tooltip("预拉取 Git LFS 对象到本地缓存")
                                     .on_click(move |_, w, cx| {
                                         w.close_dialog(cx);
                                         e_fetch.update(cx, |v, cx| {
@@ -213,6 +216,7 @@ impl RepoView {
                                     .outline()
                                     .compact()
                                     .label("LFS Prune")
+                                    .tooltip("清理本地不再被引用的过期 Git LFS 缓存文件")
                                     .on_click(move |_, w, cx| {
                                         w.close_dialog(cx);
                                         e_prune.update(cx, |v, cx| {
@@ -227,6 +231,9 @@ impl RepoView {
                                     .outline()
                                     .compact()
                                     .label("+ Track 规则")
+                                    .tooltip(
+                                        "新增一条 Git LFS 文件追踪模式规则（写入 .gitattributes）",
+                                    )
                                     .on_click(move |_, w, cx| {
                                         w.close_dialog(cx);
                                         let e = e_track.clone();
@@ -268,6 +275,7 @@ impl RepoView {
                             Button::new("lfs-close")
                                 .outline()
                                 .label("关闭")
+                                .tooltip("关闭 Git LFS 管理对话框")
                                 .on_click(|_, w, cx| w.close_dialog(cx)),
                         )
                         .into_any_element(),

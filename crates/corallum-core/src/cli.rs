@@ -694,6 +694,34 @@ impl CliRunner {
         let exit_code = exit_status.and_then(|status| status.code());
         let duration_ms = started.elapsed().as_millis() as u64;
 
+        let repo_label = request
+            .repo_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| request.repo_path.display().to_string());
+        let args_preview = {
+            let joined = args.join(" ");
+            if joined.chars().count() > 140 {
+                let truncated: String = joined.chars().take(140).collect();
+                format!("{truncated}...")
+            } else {
+                joined
+            }
+        };
+        crate::perf_log::log_duration(
+            "git",
+            &format!("git {args_preview}"),
+            duration_ms,
+            Some(&format!(
+                "repo={repo_label} exit={} cancelled={cancelled} stdout_bytes={} stderr_bytes={}",
+                exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "none".to_string()),
+                stdout.len(),
+                stderr.len()
+            )),
+        );
+
         let record = CommandRecord {
             id,
             program: "git".to_string(),

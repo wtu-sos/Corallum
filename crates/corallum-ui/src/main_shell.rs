@@ -117,6 +117,14 @@ impl MainShell {
         is_primary: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let _new_span = corallum_core::perf_log::PerfSpan::start(
+            "startup",
+            if is_primary {
+                "MainShell::new(primary)"
+            } else {
+                "MainShell::new(secondary)"
+            },
+        );
         let lang = AppState::language(cx);
         let manager_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索最近仓库（名称或路径）…"));
@@ -284,6 +292,8 @@ impl MainShell {
 
         if let Some(path) = initial_repo {
             shell.open_repo_tab(path, window, cx);
+        } else if AppState::get(cx).active_workspace_id.is_some() {
+            shell.sync_tabs_for_workspace(window, cx);
         } else {
             let (saved_tabs, last_active) = {
                 let state = AppState::get(cx).recent.state();
@@ -379,6 +389,10 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut span = corallum_core::perf_log::PerfSpan::start(
+            "ui",
+            format!("open_repo_tab({})", path.display()),
+        );
         match AppState::get_or_open_repo(&path, cx) {
             Ok(repo) => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.repo == repo) {
@@ -389,6 +403,7 @@ impl MainShell {
                     self.manager_error = None;
                     self.reconcile_watchers_and_poller(cx);
                     self.persist(cx);
+                    span.set_detail("reused=true");
                     cx.notify();
                     return;
                 }
@@ -463,18 +478,136 @@ impl MainShell {
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.tabs.len() <= 1 || index >= self.tabs.len() {
+        if index >= self.tabs.len() {
             return;
         }
         self.tabs.remove(index);
-        match self.active_tab {
-            Some(active) if active >= self.tabs.len() => {
-                self.active_tab = Some(self.tabs.len() - 1);
+        if self.tabs.is_empty() {
+            self.active_tab = None;
+            self.manager_open = true;
+        } else {
+            match self.active_tab {
+                Some(active) if active >= self.tabs.len() => {
+                    self.active_tab = Some(self.tabs.len() - 1);
+                }
+                Some(active) if index < active => {
+                    self.active_tab = Some(active - 1);
+                }
+                None => {
+                    self.active_tab = Some(0);
+                }
+                _ => {}
             }
-            Some(active) if index < active => {
-                self.active_tab = Some(active - 1);
+        }
+        self.reconcile_watchers_and_poller(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// Synchronize the repository tab bar with the currently active Workspace.
+    ///
+    /// * When a named Workspace is active, tabs are scoped strictly to that
+    ///   Workspace's existing repository directories (reusing already-open
+    ///   `RepoTab`s so scroll/selection/draft state survives). If the Workspace
+    ///   has no repositories, all tabs are cleared and the Repository Manager
+    ///   is shown.
+    /// * When no Workspace is selected (`None` / Recent mode), currently open
+    ///   tabs are kept untouched.
+    pub(super) fn sync_tabs_for_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active_ws_id = AppState::get(cx).active_workspace_id;
+        let Some(ws_id) = active_ws_id else {
+            self.reconcile_watchers_and_poller(cx);
+            self.persist(cx);
+            cx.notify();
+            return;
+        };
+
+        let platform = AppState::platform(cx);
+        let target_repos: Vec<(String, PathBuf)> = AppState::get(cx)
+            .workspaces
+            .get(ws_id)
+            .map(|ws| {
+                ws.repos
+                    .iter()
+                    .filter(|entry| entry.path.is_dir())
+                    .take(8)
+                    .map(|entry| (platform.repo_path_key(&entry.path), entry.path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let previous_active_key = self
+            .active_tab
+            .and_then(|idx| self.tabs.get(idx))
+            .map(|tab| tab.repo.read(cx).repo_key.clone());
+
+        // Move matching existing tabs aside so we can reuse them in target order.
+        let mut existing: HashMap<String, RepoTab> = self
+            .tabs
+            .drain(..)
+            .map(|tab| {
+                let key = tab.repo.read(cx).repo_key.clone();
+                (key, tab)
+            })
+            .collect();
+
+        let mut next_tabs: Vec<RepoTab> = Vec::with_capacity(target_repos.len());
+        for (key, path) in target_repos {
+            if let Some(tab) = existing.remove(&key) {
+                next_tabs.push(tab);
+                continue;
             }
-            _ => {}
+            if let Ok(repo) = AppState::get_or_open_repo(&path, cx) {
+                let view = cx.new(|cx| RepoView::new(repo.clone(), window, cx));
+                {
+                    let r = repo.read(cx);
+                    self.last_tab_badges
+                        .insert(r.repo_key.clone(), r.badge_summary());
+                }
+                let sub = cx.observe(&repo, |this, repo, cx| {
+                    let (key, badge) = {
+                        let r = repo.read(cx);
+                        (r.repo_key.clone(), r.badge_summary())
+                    };
+                    let badge_changed = this
+                        .last_tab_badges
+                        .get(&key)
+                        .is_none_or(|prev| !badge_visually_eq(prev, &badge));
+                    if badge_changed {
+                        this.last_tab_badges.insert(key, badge);
+                    }
+                    let log_count = AppState::runner(cx).record_count();
+                    let log_changed = log_count != this.last_log_count || this.log_expanded;
+                    if log_count != this.last_log_count {
+                        this.last_log_count = log_count;
+                    }
+                    if badge_changed || log_changed {
+                        cx.notify();
+                    }
+                });
+                next_tabs.push(RepoTab {
+                    repo,
+                    view,
+                    _repo_sub: sub,
+                });
+            }
+        }
+
+        self.tabs = next_tabs;
+        if self.tabs.is_empty() {
+            self.active_tab = None;
+            self.manager_open = !self.dashboard_open && !self.cross_search_open;
+        } else {
+            self.active_tab = previous_active_key
+                .and_then(|prev| {
+                    self.tabs
+                        .iter()
+                        .position(|tab| tab.repo.read(cx).repo_key == prev)
+                })
+                .or(Some(0));
+            if !self.dashboard_open && !self.cross_search_open {
+                self.manager_open = false;
+            }
         }
         self.reconcile_watchers_and_poller(cx);
         self.persist(cx);
@@ -514,6 +647,11 @@ impl MainShell {
     /// Reconcile `WatcherPool` (active + pinned ≤ 8) and `PollingScheduler`
     /// (inactive unpinned repos).
     pub(super) fn reconcile_watchers_and_poller(&mut self, cx: &mut Context<Self>) {
+        let _span = corallum_core::perf_log::PerfSpan::start_threshold(
+            "ui",
+            "reconcile_watchers_and_poller",
+            5.0,
+        );
         let platform = AppState::platform(cx);
         let mut active: Vec<(String, PathBuf)> = Vec::new();
         if !self.manager_open
@@ -639,49 +777,50 @@ impl MainShell {
                     .outline()
                     .compact()
                     .label(format!("{ws_label} ▾"))
+                    .tooltip("切换、新建、导入或删除命名工作区")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_workspace_switcher_dialog(window, cx);
                     })),
             )
             .child(widgets::toolbar_divider(border))
             .child(
-                nav_btn("header-repo-panel", "仓库", panel_visible).on_click(cx.listener(
-                    |_this, _, _window, cx| {
+                nav_btn("header-repo-panel", "仓库", panel_visible)
+                    .tooltip("显示或隐藏左侧工作区仓库列表面板")
+                    .on_click(cx.listener(|_this, _, _window, cx| {
                         let state = cx.global_mut::<AppState>();
                         state.repositories_panel_visible = !state.repositories_panel_visible;
                         AppState::persist(cx);
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
-                nav_btn("header-dashboard", "仪表盘", self.dashboard_open).on_click(cx.listener(
-                    |this, _, _window, cx| {
+                nav_btn("header-dashboard", "仪表盘", self.dashboard_open)
+                    .tooltip("查看工作区全部仓库健康状态并执行批量 Fetch / Pull")
+                    .on_click(cx.listener(|this, _, _window, cx| {
                         this.dashboard_open = true;
                         this.cross_search_open = false;
                         this.manager_open = false;
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .child(
-                nav_btn("header-cross-search", "搜索", self.cross_search_open).on_click(
-                    cx.listener(|this, _, _window, cx| {
+                nav_btn("header-cross-search", "搜索", self.cross_search_open)
+                    .tooltip("在当前工作区所有仓库中并行搜索代码或提交信息")
+                    .on_click(cx.listener(|this, _, _window, cx| {
                         this.cross_search_open = true;
                         this.dashboard_open = false;
                         this.manager_open = false;
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .child(
-                nav_btn("header-manager", "管理", self.manager_open).on_click(cx.listener(
-                    |this, _, _window, cx| {
+                nav_btn("header-manager", "管理", self.manager_open)
+                    .tooltip("打开仓库管理页：打开、初始化、克隆或管理最近仓库")
+                    .on_click(cx.listener(|this, _, _window, cx| {
                         this.dashboard_open = false;
                         this.cross_search_open = false;
                         this.show_manager(cx);
-                    },
-                )),
+                    })),
             )
             .child(div().flex_1())
             .child(
@@ -734,6 +873,7 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label("新窗口")
+                    .tooltip("打开一个新的独立 Corallum 窗口（共享底层仓库实体）")
                     .on_click(|_, _window, cx| {
                         open_secondary_window(cx);
                     }),
@@ -744,7 +884,6 @@ impl MainShell {
     fn render_tab_bar(&self, border: Hsla, muted_fg: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let primary = cx.theme().primary;
         let fg = cx.theme().foreground;
-        let can_close = self.tabs.len() > 1;
         let mut bar = h_flex()
             .w_full()
             .px_3()
@@ -791,23 +930,22 @@ impl MainShell {
                             this.activate_tab(index, cx);
                         })),
                 );
-            if can_close {
-                tab_el = tab_el.child(
-                    div()
-                        .when(!active, |el| {
-                            el.opacity(0.4).group_hover(group_id, |s| s.opacity(1.0))
-                        })
-                        .child(
-                            Button::new(("main-tab-close", index))
-                                .ghost()
-                                .compact()
-                                .label("×")
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.close_tab(index, cx);
-                                })),
-                        ),
-                );
-            }
+            tab_el = tab_el.child(
+                div()
+                    .when(!active, |el| {
+                        el.opacity(0.4).group_hover(group_id, |s| s.opacity(1.0))
+                    })
+                    .child(
+                        Button::new(("main-tab-close", index))
+                            .ghost()
+                            .compact()
+                            .label("×")
+                            .tooltip("关闭此仓库标签页")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.close_tab(index, cx);
+                            })),
+                    ),
+            );
             bar = bar.child(tab_el);
         }
         bar = bar.child(
@@ -823,13 +961,12 @@ impl MainShell {
                 })),
         );
         if self.tabs.is_empty() {
-            bar = bar.child(
-                div()
-                    .pl_2()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("点击 + 打开仓库"),
-            );
+            let hint = if AppState::get(cx).active_workspace_id.is_some() {
+                "当前工作区暂无仓库 — 点击 + 或左侧“+库”添加"
+            } else {
+                "点击 + 打开仓库"
+            };
+            bar = bar.child(div().pl_2().text_xs().text_color(muted_fg).child(hint));
         }
         bar.into_any_element()
     }
@@ -837,6 +974,8 @@ impl MainShell {
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _render_span =
+            corallum_core::perf_log::PerfSpan::start_threshold("render", "MainShell::render", 8.0);
         let dark = ui_kit::is_dark(cx);
         let theme = cx.theme();
         let bg = theme.background;
@@ -931,6 +1070,7 @@ impl Render for MainShell {
                                 .outline()
                                 .compact()
                                 .label("复制下载链接")
+                                .tooltip("将新版本的下载地址复制到剪贴板")
                                 .on_click(move |_, _window, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_url.clone(),
@@ -943,6 +1083,7 @@ impl Render for MainShell {
                             .ghost()
                             .compact()
                             .label("忽略")
+                            .tooltip("在本次会话中隐藏新版本更新提示横幅")
                             .on_click(cx.listener(|_this, _, _window, cx| {
                                 cx.global_mut::<AppState>().update_banner_dismissed = true;
                                 cx.notify();
@@ -1056,13 +1197,24 @@ fn register_key_bindings(cx: &mut App) {
 
 /// Launch the Corallum desktop application on the current thread.
 pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf>) {
+    let log_dir = platform.cache_dir().join("logs");
+    if let Some(path) = corallum_core::perf_log::init(&log_dir) {
+        eprintln!("Corallum perf log: {}", path.display());
+    }
+    let _boot_span = corallum_core::perf_log::PerfSpan::start("startup", "app_init_to_window");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
+            let s1 = corallum_core::perf_log::PerfSpan::start("startup", "ui_kit::init");
             ui_kit::init(cx);
+            drop(s1);
             register_key_bindings(cx);
+            let s2 = corallum_core::perf_log::PerfSpan::start("startup", "AppState::init");
             AppState::init(cx, platform);
+            drop(s2);
+            let s3 = corallum_core::perf_log::PerfSpan::start("startup", "open_main_window");
             open_main_window(cx, initial_repo);
+            drop(s3);
         });
 }
 

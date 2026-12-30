@@ -7,7 +7,9 @@ use corallum_core::gix_repo::{GixRepo, WalkScope};
 use corallum_core::patch_io::{ArchiveFormat, am_patch, export_archive, format_patch};
 use corallum_core::search::{CommitSearchFilter, search_commits};
 use corallum_core::submodule::{SubmoduleState, list_submodules, submodule_update};
-use corallum_core::tree::{TreeEntryKind, list_tree_entries, read_blob};
+use corallum_core::tree::{
+    DEFAULT_MAX_SEARCH_ENTRIES, TreeEntryKind, list_tree_entries, read_blob, search_tree_entries,
+};
 
 fn runner() -> CliRunner {
     CliRunner::new(corallum_platform::default_platform())
@@ -96,6 +98,42 @@ fn gix_tree_browser_reads_historical_deleted_file() {
     assert!(!blob.is_binary);
     assert!(!blob.is_truncated);
     assert_eq!(blob.as_text(), "secret history\n");
+}
+
+#[test]
+fn search_tree_entries_filters_recursively_and_respects_subdir_and_limit() {
+    let repo = TestRepo::init();
+    repo.write_file("README.md", "# root\n");
+    repo.write_file("src/ui/Sidebar.rs", "// sidebar\n");
+    repo.write_file("src/ui/tree_panel.rs", "// tree\n");
+    repo.write_file("docs/sidebar_notes.md", "# notes\n");
+    let c1 = repo.commit_all("seed files");
+
+    let gix = GixRepo::discover(repo.path()).expect("discover");
+
+    // Case-insensitive recursive search from root finds nested files.
+    let res = search_tree_entries(&gix, &c1, "", "SIDEBAR", 20, DEFAULT_MAX_SEARCH_ENTRIES)
+        .expect("root search");
+    assert!(!res.truncated);
+    let paths: Vec<&str> = res.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, vec!["src/ui/Sidebar.rs", "docs/sidebar_notes.md"]);
+
+    // Subdirectory-scoped search excludes siblings and does not match the prefix itself.
+    let sub = search_tree_entries(&gix, &c1, "src", "src", 20, DEFAULT_MAX_SEARCH_ENTRIES)
+        .expect("subdir self-name search");
+    assert!(sub.entries.is_empty());
+
+    let sub_sidebar =
+        search_tree_entries(&gix, &c1, "src", "sidebar", 20, DEFAULT_MAX_SEARCH_ENTRIES)
+            .expect("subdir search");
+    assert_eq!(sub_sidebar.entries.len(), 1);
+    assert_eq!(sub_sidebar.entries[0].path, "src/ui/Sidebar.rs");
+
+    // Respects max_results bound and marks truncated.
+    let limited = search_tree_entries(&gix, &c1, "", ".", 2, DEFAULT_MAX_SEARCH_ENTRIES)
+        .expect("limited search");
+    assert_eq!(limited.entries.len(), 2);
+    assert!(limited.truncated);
 }
 
 #[test]

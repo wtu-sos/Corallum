@@ -300,7 +300,7 @@ impl MainShell {
             PaletteAction::SwitchWorkspace(id) => {
                 cx.global_mut::<AppState>().active_workspace_id = Some(id);
                 AppState::persist(cx);
-                self.reconcile_watchers_and_poller(cx);
+                self.sync_tabs_for_workspace(window, cx);
             }
             PaletteAction::CheckoutBranch(name) => {
                 if let Some(tab) = self.active_tab.and_then(|idx| self.tabs.get(idx)) {
@@ -616,6 +616,7 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label(i18n::t(lang, "common.close"))
+                            .tooltip("关闭命令面板（Esc）")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.dismiss_command_palette(cx);
                             })),

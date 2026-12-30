@@ -14,7 +14,7 @@ pub const UPDATE_MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// Default public update manifest URL.
 pub const DEFAULT_UPDATE_FEED_URL: &str =
-    "https://github.com/corallum/corallum/releases/latest/download/latest.json";
+    "https://github.com/wtu-sos/Corallum/releases/latest/download/latest.json";
 
 /// Configured update channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -107,6 +107,7 @@ impl MainShell {
                     } else {
                         "模式：代码 (git grep)"
                     })
+                    .tooltip("在跨仓库代码搜索（git grep）与提交信息搜索之间切换")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.cross_search_commits_mode = !this.cross_search_commits_mode;
                         cx.notify();
@@ -118,6 +119,7 @@ impl MainShell {
                     .compact()
                     .loading(self.cross_search_loading)
                     .label("跨仓库搜索")
+                    .tooltip("在当前工作区的所有仓库中并行执行检索")
                     .on_click(cx.listener(|this, _, _window, cx| this.run_cross_repo_search(cx))),
             );
 

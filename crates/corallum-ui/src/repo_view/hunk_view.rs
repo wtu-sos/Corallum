@@ -170,6 +170,7 @@ impl RepoView {
                                 .outline()
                                 .compact()
                                 .label("取消暂存 Hunk")
+                                .tooltip("将该 Hunk 块从暂存区撤回到工作区")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let diff = Arc::clone(&d_hunk);
                                     this.run_simple_op(
@@ -196,6 +197,7 @@ impl RepoView {
                                     .primary()
                                     .compact()
                                     .label(format!("取消暂存选中行 ({sel_count})"))
+                                    .tooltip("仅将勾选的变更行从暂存区撤回到工作区")
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         let diff = Arc::clone(&d_lines);
                                         let sel = sel.clone();
@@ -225,6 +227,7 @@ impl RepoView {
                                 .outline()
                                 .compact()
                                 .label("暂存 Hunk")
+                                .tooltip("将该 Hunk 块加入 Git 暂存区")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let diff = Arc::clone(&d_hunk);
                                     this.run_simple_op("暂存 Hunk", cx, move |runner, root| {
@@ -246,6 +249,7 @@ impl RepoView {
                                     .ghost()
                                     .compact()
                                     .label("丢弃 Hunk")
+                                    .tooltip("永久丢弃该 Hunk 块的工作区修改（不可撤销）")
                                     .on_click(cx.listener(move |_this, _, window, cx| {
                                         let entity = cx.entity();
                                         let diff = Arc::clone(&d_disc);
@@ -283,6 +287,7 @@ impl RepoView {
                                     .primary()
                                     .compact()
                                     .label(format!("暂存选中行 ({sel_count})"))
+                                    .tooltip("仅将勾选的变更行加入 Git 暂存区")
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         let diff = Arc::clone(&d_lines);
                                         let sel = sel.clone();
@@ -312,6 +317,7 @@ impl RepoView {
                                         .ghost()
                                         .compact()
                                         .label(format!("丢弃选中行 ({sel_count})"))
+                                        .tooltip("永久丢弃所勾选行的工作区修改（不可撤销）")
                                         .on_click(cx.listener(move |_this, _, window, cx| {
                                             let entity = cx.entity();
                                             let diff = Arc::clone(&d_disc);

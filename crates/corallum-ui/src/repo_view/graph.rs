@@ -60,6 +60,8 @@ fn lane_palette() -> [Hsla; 8] {
 
 impl RepoView {
     pub(super) fn render_graph(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut _graph_render_span =
+            corallum_core::perf_log::PerfSpan::start_threshold("render", "render_graph", 4.0);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -81,6 +83,10 @@ impl RepoView {
             } else {
                 for (idx, commit) in results.into_iter().enumerate() {
                     let oid = commit.id.clone();
+                    let oid_ctx = commit.id.clone();
+                    let short_ctx = commit.short_id.clone();
+                    let sum_ctx = commit.summary.clone();
+                    let merge_ctx = commit.parent_ids.len() > 1;
                     let is_sel = self.selected_commit.as_deref() == Some(oid.as_str());
                     list = list.child(
                         h_flex()
@@ -100,6 +106,19 @@ impl RepoView {
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.select_commit(oid.clone(), cx);
                             }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                                    this.open_commit_context_menu(
+                                        oid_ctx.clone(),
+                                        short_ctx.clone(),
+                                        sum_ctx.clone(),
+                                        merge_ctx,
+                                        ev.position,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .child(
                                 div()
                                     .font_family(mono.clone())
@@ -145,7 +164,16 @@ impl RepoView {
                 .into_any_element();
         }
 
-        let (revision, commits_len, synthetic, loaded, loading) = {
+        let (
+            revision,
+            commits_len,
+            synthetic,
+            loaded,
+            loading,
+            head_label,
+            filter_summary,
+            is_default_filter,
+        ) = {
             let repo = self.repo.read(cx);
             (
                 repo.revision,
@@ -153,18 +181,78 @@ impl RepoView {
                 !repo.status.is_clean(),
                 repo.loaded_once,
                 repo.refreshing || repo.graph_loading,
+                repo.head_label(),
+                repo.graph_filter.active_summary(),
+                repo.graph_filter.is_default_current_branch(),
             )
+        };
+        let scope_bar = {
+            let label = match &filter_summary {
+                Some(summary) => summary.clone(),
+                None => format!("当前分支: {head_label}"),
+            };
+            h_flex()
+                .w_full()
+                .px_2()
+                .py_0p5()
+                .gap_2()
+                .items_center()
+                .border_b_1()
+                .border_color(border)
+                .bg(muted.opacity(0.08))
+                .text_xs()
+                .child(
+                    div()
+                        .text_color(if is_default_filter { muted_fg } else { primary })
+                        .font_weight(if is_default_filter {
+                            FontWeight::NORMAL
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(label),
+                )
+                .when(!is_default_filter, |row| {
+                    row.child(
+                        Button::new(format!("graph-reset-filter:{}", self.id))
+                            .ghost()
+                            .compact()
+                            .label("重置为当前分支")
+                            .tooltip("将提交图筛选恢复为仅显示当前分支（HEAD）的历史")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.repo.update(cx, |repo, cx| {
+                                    repo.show_current_branch_graph(cx);
+                                });
+                            })),
+                    )
+                })
+                .when(is_default_filter, |row| {
+                    row.child(
+                        Button::new(format!("graph-show-all:{}", self.id))
+                            .ghost()
+                            .compact()
+                            .label("显示全部分支")
+                            .tooltip("切换提交图显示全部本地分支、远端分支与标签的历史")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.repo.update(cx, |repo, cx| {
+                                    repo.show_all_commits_graph(cx);
+                                });
+                            })),
+                    )
+                })
         };
         let visible_len = commits_len + usize::from(synthetic);
         if visible_len == 0 {
             let message = if !loaded || loading {
                 "正在加载提交历史…"
+            } else if !is_default_filter {
+                "当前分支过滤下暂无可显示的提交"
             } else {
                 "仓库暂无提交（或尚未选择仓库）"
             };
             return v_flex()
                 .size_full()
                 .min_h_0()
+                .child(scope_bar)
                 .when_some(filter_bar, |col, bar| col.child(bar))
                 .child(
                     v_flex()
@@ -213,6 +301,7 @@ impl RepoView {
         v_flex()
             .size_full()
             .min_h_0()
+            .child(scope_bar)
             .when_some(filter_bar, |col, bar| col.child(bar))
             .child(
                 div()
@@ -263,6 +352,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label(scope_label)
+                    .tooltip("切换搜索范围：仅当前 HEAD 或全部分支")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.filter_scope = match this.filter_scope {
                             WalkScope::HeadOnly => WalkScope::AllRefs,
@@ -276,6 +366,7 @@ impl RepoView {
                     .primary()
                     .compact()
                     .label("搜索")
+                    .tooltip("按关键字、作者与路径条件筛选提交历史")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.apply_graph_filter(cx);
                     })),
@@ -286,6 +377,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("清除")
+                        .tooltip("清空搜索条件并恢复显示完整提交图")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.filter_grep_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -419,6 +511,10 @@ impl RepoView {
             };
             let selected = self.selected_commit.as_deref() == Some(commit.id.as_str());
             let oid = commit.id.clone();
+            let oid_ctx = commit.id.clone();
+            let short_ctx = commit.short_id.clone();
+            let sum_ctx = commit.summary.clone();
+            let merge_ctx = commit.parent_ids.len() > 1;
 
             let mut row = h_flex()
                 .id(ElementId::from(format!(
@@ -437,7 +533,20 @@ impl RepoView {
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.select_commit(oid.clone(), cx);
                     cx.notify();
-                }));
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                        this.open_commit_context_menu(
+                            oid_ctx.clone(),
+                            short_ctx.clone(),
+                            sum_ctx.clone(),
+                            merge_ctx,
+                            ev.position,
+                            cx,
+                        );
+                    }),
+                );
             if selected {
                 row = row.bg(primary.opacity(0.12));
             }

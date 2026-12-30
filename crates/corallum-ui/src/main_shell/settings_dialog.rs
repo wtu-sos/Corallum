@@ -1,8 +1,10 @@
 //! Settings dialog for UI language (`zh-CN` / `en-US`), external Diff/Merge/
-//! Editor tool presets, and custom scripts management (`config.toml`).
+//! Editor tool presets, custom scripts, Windows Explorer context menu, plugins,
+//! update channel, and pre-commit hooks (`config.toml`).
 
-use corallum_workspace::{AppLanguage, CustomScript, ToolSetting};
+use corallum_workspace::{AppLanguage, CustomScript, PreCommitHook, ToolSetting, UpdateChannel};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -14,23 +16,32 @@ use crate::i18n;
 
 impl MainShell {
     pub(super) fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lang = AppState::language(cx);
-        let detected = AppState::get(cx).detected_tools.clone();
-        let cfg = AppState::get(cx).config.config().clone();
+        let initial_lang = AppState::language(cx);
         let entity = cx.entity().clone();
 
         window.open_dialog(cx, move |dialog, _, _| {
-            let detected = detected.clone();
-            let cfg = cfg.clone();
             let entity = entity.clone();
             dialog
-                .title(i18n::t(lang, "settings.title"))
-                .width(px(560.))
+                .title(i18n::t(initial_lang, "settings.title"))
+                .width(px(580.))
                 .content(move |content, _, cx| {
+                    // Always read live state inside `content` so every toggle
+                    // updates immediately in place without closing the dialog.
+                    let (cfg, detected, update_status_msg, config_path) = {
+                        let state = AppState::get(cx);
+                        (
+                            state.config.config().clone(),
+                            state.detected_tools.clone(),
+                            state.update_status_msg.clone(),
+                            state.config.file_path().to_path_buf(),
+                        )
+                    };
+                    let lang = cfg.language;
                     let muted = cx.theme().muted;
                     let muted_fg = cx.theme().muted_foreground;
+                    let danger = cx.theme().danger;
 
-                    let mut col = v_flex().gap_3().w_full();
+                    let mut col = v_flex().gap_3().w_full().pr_2();
 
                     // Language section
                     let e_zh = entity.clone();
@@ -38,7 +49,12 @@ impl MainShell {
                     col = col.child(
                         v_flex()
                             .gap_1()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(i18n::t(lang, "settings.language")))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(i18n::t(lang, "settings.language")),
+                            )
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -49,11 +65,13 @@ impl MainShell {
                                             Button::new("set-lang-zh").outline()
                                         }
                                         .label("简体中文 (zh-CN)")
-                                        .on_click(move |_, _window, cx| {
+                                        .tooltip("将界面语言切换为简体中文")
+                                        .on_click(move |_, window, cx| {
                                             let state = cx.global_mut::<AppState>();
                                             state.config.config_mut().language = AppLanguage::ZhCn;
                                             let _ = state.config.save();
                                             e_zh.update(cx, |_, cx| cx.notify());
+                                            window.refresh();
                                         }),
                                     )
                                     .child(
@@ -63,11 +81,13 @@ impl MainShell {
                                             Button::new("set-lang-en").outline()
                                         }
                                         .label("English (en-US)")
-                                        .on_click(move |_, _window, cx| {
+                                        .tooltip("Switch interface language to English")
+                                        .on_click(move |_, window, cx| {
                                             let state = cx.global_mut::<AppState>();
                                             state.config.config_mut().language = AppLanguage::EnUs;
                                             let _ = state.config.save();
                                             e_en.update(cx, |_, cx| cx.notify());
+                                            window.refresh();
                                         }),
                                     ),
                             ),
@@ -88,7 +108,8 @@ impl MainShell {
                             }
                             .compact()
                             .label(tool.name.clone())
-                            .on_click(move |_, _window, cx| {
+                            .tooltip("将该工具设为默认外部 Diff 对比工具")
+                            .on_click(move |_, window, cx| {
                                 let state = cx.global_mut::<AppState>();
                                 state.config.config_mut().external_diff_tool = ToolSetting {
                                     preset_id: id.clone(),
@@ -97,14 +118,21 @@ impl MainShell {
                                 };
                                 let _ = state.config.save();
                                 e_pick.update(cx, |_, cx| cx.notify());
+                                window.refresh();
                             }),
                         );
                     }
                     if diff_presets.is_empty() {
-                        diff_row = diff_row.child(div().text_xs().text_color(muted_fg).child("未自动探测到外部 Diff 工具"));
+                        diff_row = diff_row.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("未自动探测到外部 Diff 工具"),
+                        );
                     }
 
-                    let merge_presets: Vec<_> = detected.iter().filter(|t| t.supports_merge).collect();
+                    let merge_presets: Vec<_> =
+                        detected.iter().filter(|t| t.supports_merge).collect();
                     let mut merge_row = h_flex().gap_1().flex_wrap();
                     for tool in &merge_presets {
                         let id = tool.id.clone();
@@ -118,7 +146,8 @@ impl MainShell {
                             }
                             .compact()
                             .label(tool.name.clone())
-                            .on_click(move |_, _window, cx| {
+                            .tooltip("将该工具设为默认外部三方合并工具")
+                            .on_click(move |_, window, cx| {
                                 let state = cx.global_mut::<AppState>();
                                 state.config.config_mut().external_merge_tool = ToolSetting {
                                     preset_id: id.clone(),
@@ -127,24 +156,40 @@ impl MainShell {
                                 };
                                 let _ = state.config.save();
                                 e_pick.update(cx, |_, cx| cx.notify());
+                                window.refresh();
                             }),
                         );
                     }
                     if merge_presets.is_empty() {
-                        merge_row = merge_row.child(div().text_xs().text_color(muted_fg).child("未自动探测到外部 Merge 工具"));
+                        merge_row = merge_row.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("未自动探测到外部 Merge 工具"),
+                        );
                     }
 
                     col = col
                         .child(
                             v_flex()
                                 .gap_1()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(i18n::t(lang, "settings.diff_tool")))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::t(lang, "settings.diff_tool")),
+                                )
                                 .child(diff_row),
                         )
                         .child(
                             v_flex()
                                 .gap_1()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(i18n::t(lang, "settings.merge_tool")))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::t(lang, "settings.merge_tool")),
+                                )
                                 .child(merge_row),
                         );
 
@@ -162,7 +207,12 @@ impl MainShell {
                                 .rounded_md()
                                 .bg(muted.opacity(0.35))
                                 .items_center()
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(script.name.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(script.name.clone()),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
@@ -170,13 +220,18 @@ impl MainShell {
                                         .truncate()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .child(format!("{} {}", script.command, script.args.join(" "))),
+                                        .child(format!(
+                                            "{} {}",
+                                            script.command,
+                                            script.args.join(" ")
+                                        )),
                                 )
                                 .child(
                                     Button::new(format!("set-script-del-{sid}"))
                                         .ghost()
                                         .compact()
                                         .label(i18n::t(lang, "common.delete"))
+                                        .tooltip("从设置中删除该自定义脚本")
                                         .on_click(move |_, window, cx| {
                                             let state = cx.global_mut::<AppState>();
                                             state
@@ -186,7 +241,7 @@ impl MainShell {
                                                 .retain(|s| s.id != sid);
                                             let _ = state.config.save();
                                             e_del.update(cx, |_, cx| cx.notify());
-                                            window.close_dialog(cx);
+                                            window.refresh();
                                         }),
                                 ),
                         );
@@ -199,16 +254,22 @@ impl MainShell {
                                 h_flex()
                                     .w_full()
                                     .items_center()
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(i18n::t(lang, "settings.scripts")))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(i18n::t(lang, "settings.scripts")),
+                                    )
                                     .child(div().flex_1())
                                     .child(
                                         Button::new("set-script-add")
                                             .outline()
                                             .compact()
                                             .label(i18n::t(lang, "settings.add_script"))
+                                            .tooltip("添加一条可在命令面板执行的自定义脚本")
                                             .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
                                                 let e_inner = e_add.clone();
+                                                window.close_dialog(cx);
                                                 dialogs::prompt_input_dialog(
                                                     window,
                                                     cx,
@@ -218,28 +279,51 @@ impl MainShell {
                                                     None,
                                                     i18n::t(lang, "common.create"),
                                                     false,
-                                                    move |raw, _window, cx| {
-                                                        let parts: Vec<&str> =
-                                                            raw.splitn(3, '|').map(str::trim).collect();
-                                                        if parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty() {
-                                                            return;
+                                                    move |raw, window, cx| {
+                                                        let parts: Vec<&str> = raw
+                                                            .splitn(3, '|')
+                                                            .map(str::trim)
+                                                            .collect();
+                                                        if parts.len() >= 2
+                                                            && !parts[0].is_empty()
+                                                            && !parts[1].is_empty()
+                                                        {
+                                                            let args = parts
+                                                                .get(2)
+                                                                .map(|s| {
+                                                                    s.split_whitespace()
+                                                                        .map(str::to_string)
+                                                                        .collect()
+                                                                })
+                                                                .unwrap_or_default();
+                                                            let script = CustomScript {
+                                                                id: uuid::Uuid::new_v4()
+                                                                    .simple()
+                                                                    .to_string()[..8]
+                                                                    .to_string(),
+                                                                name: parts[0].to_string(),
+                                                                command: parts[1].to_string(),
+                                                                args,
+                                                                show_in_menu: true,
+                                                                show_in_palette: true,
+                                                            };
+                                                            let state = cx.global_mut::<AppState>();
+                                                            state
+                                                                .config
+                                                                .config_mut()
+                                                                .custom_scripts
+                                                                .push(script);
+                                                            let _ = state.config.save();
                                                         }
-                                                        let args = parts
-                                                            .get(2)
-                                                            .map(|s| s.split_whitespace().map(str::to_string).collect())
-                                                            .unwrap_or_default();
-                                                        let script = CustomScript {
-                                                            id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
-                                                            name: parts[0].to_string(),
-                                                            command: parts[1].to_string(),
-                                                            args,
-                                                            show_in_menu: true,
-                                                            show_in_palette: true,
-                                                        };
-                                                        let state = cx.global_mut::<AppState>();
-                                                        state.config.config_mut().custom_scripts.push(script);
-                                                        let _ = state.config.save();
-                                                        e_inner.update(cx, |_, cx| cx.notify());
+                                                        let e_reopen = e_inner.clone();
+                                                        window.defer(cx, move |window, cx| {
+                                                            e_reopen.update(cx, |shell, cx| {
+                                                                shell.open_settings_dialog(
+                                                                    window, cx,
+                                                                );
+                                                                cx.notify();
+                                                            });
+                                                        });
                                                     },
                                                 );
                                             }),
@@ -256,33 +340,68 @@ impl MainShell {
                         col = col.child(
                             v_flex()
                                 .gap_1()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Windows 资源管理器右键菜单"))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Windows 资源管理器右键菜单"),
+                                )
                                 .child(
                                     h_flex()
                                         .gap_2()
                                         .items_center()
                                         .child(
                                             if installed {
-                                                Button::new("set-explorer-toggle").outline().label("卸载右键菜单 (HKCU)")
+                                                Button::new("set-explorer-toggle")
+                                                    .outline()
+                                                    .label("卸载右键菜单 (HKCU)")
+                                                    .tooltip("从当前用户注册表移除资源管理器右键菜单项")
                                             } else {
-                                                Button::new("set-explorer-toggle").primary().label("安装右键菜单 (免提权 HKCU)")
+                                                Button::new("set-explorer-toggle")
+                                                    .primary()
+                                                    .label("安装右键菜单 (免提权 HKCU)")
+                                                    .tooltip(
+                                                        "免管理员权限安装 Windows 资源管理器右键菜单（在 Corallum 中打开）",
+                                                    )
                                             }
                                             .compact()
-                                            .on_click(move |_, _window, cx| {
+                                            .on_click(move |_, window, cx| {
                                                 let platform = AppState::platform(cx);
-                                                if installed {
-                                                    let _ = platform.uninstall_explorer_context_menu();
-                                                } else if let Ok(exe) = std::env::current_exe() {
-                                                    let _ = platform.install_explorer_context_menu(&exe);
+                                                let installed_now =
+                                                    platform.explorer_context_menu_installed();
+                                                let res: Result<(), String> = if installed_now {
+                                                    platform
+                                                        .uninstall_explorer_context_menu()
+                                                        .map_err(|e| e.to_string())
+                                                } else {
+                                                    std::env::current_exe()
+                                                        .map_err(|e| e.to_string())
+                                                        .and_then(|exe| {
+                                                            platform
+                                                                .install_explorer_context_menu(&exe)
+                                                                .map_err(|e| e.to_string())
+                                                        })
+                                                };
+                                                if let Err(err) = res {
+                                                    e_exp.update(cx, |shell, cx| {
+                                                        shell.manager_error = Some(format!(
+                                                            "资源管理器右键菜单操作失败：{err}"
+                                                        ));
+                                                        cx.notify();
+                                                    });
+                                                } else {
+                                                    e_exp.update(cx, |_, cx| cx.notify());
                                                 }
-                                                e_exp.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
                                             }),
                                         )
-                                        .child(div().text_xs().text_color(muted_fg).child(if installed {
-                                            "已安装：在文件夹空白处右键可一键打开 Corallum"
-                                        } else {
-                                            "未安装"
-                                        })),
+                                        .child(div().text_xs().text_color(muted_fg).child(
+                                            if installed {
+                                                "已安装：在文件夹空白处右键可一键打开 Corallum"
+                                            } else {
+                                                "未安装"
+                                            },
+                                        )),
                                 ),
                         );
                     }
@@ -317,6 +436,7 @@ impl MainShell {
                                         .outline()
                                         .compact()
                                         .label("重载插件")
+                                        .tooltip("重新扫描插件目录并加载 plugin.toml 清单")
                                         .on_click(move |_, window, cx| {
                                             let disabled = AppState::get(cx)
                                                 .config
@@ -327,7 +447,7 @@ impl MainShell {
                                                 host.reload(&disabled);
                                             }
                                             e_reload.update(cx, |_, cx| cx.notify());
-                                            window.close_dialog(cx);
+                                            window.refresh();
                                         }),
                                 )
                                 .child(
@@ -335,6 +455,7 @@ impl MainShell {
                                         .ghost()
                                         .compact()
                                         .label("打开目录")
+                                        .tooltip("在文件管理器中打开插件安装目录")
                                         .on_click(move |_, _window, cx| {
                                             let _ = std::fs::create_dir_all(&pdir_open);
                                             let _ = AppState::platform(cx)
@@ -343,12 +464,12 @@ impl MainShell {
                                 ),
                         );
                         if plugins_snapshot.0.is_empty() {
-                            p_col = p_col.child(
-                                div().text_xs().text_color(muted_fg).child(format!(
+                            p_col = p_col.child(div().text_xs().text_color(muted_fg).child(
+                                format!(
                                     "未发现插件（将 plugin.toml 放入 {}）",
                                     plugins_snapshot.1.display()
-                                )),
-                            );
+                                ),
+                            ));
                         } else {
                             for p in plugins_snapshot.0 {
                                 let pid = p.manifest.id.clone();
@@ -372,7 +493,10 @@ impl MainShell {
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(format!("{} v{}", p.manifest.name, p.manifest.version)),
+                                                .child(format!(
+                                                    "{} v{}",
+                                                    p.manifest.name, p.manifest.version
+                                                )),
                                         )
                                         .child(div().text_xs().text_color(muted_fg).child(format!(
                                             "[{} · {} · {}]",
@@ -386,6 +510,7 @@ impl MainShell {
                                                 .outline()
                                                 .compact()
                                                 .label(if is_disabled { "启用" } else { "禁用" })
+                                                .tooltip("启用或禁用该插件")
                                                 .on_click(move |_, window, cx| {
                                                     let state = cx.global_mut::<AppState>();
                                                     let list = &mut state
@@ -403,7 +528,7 @@ impl MainShell {
                                                         host.set_enabled(&pid, enable_now);
                                                     }
                                                     e_tog.update(cx, |_, cx| cx.notify());
-                                                    window.close_dialog(cx);
+                                                    window.refresh();
                                                 }),
                                         ),
                                 );
@@ -415,16 +540,15 @@ impl MainShell {
                     // Update Channel & Manual Check
                     {
                         let ch = cfg.update_channel;
-                        let status_msg = AppState::get(cx).update_status_msg.clone();
                         let e_s = entity.clone();
                         let e_b = entity.clone();
                         let e_d = entity.clone();
                         let e_chk = entity.clone();
                         let mut u_row = h_flex().gap_1().items_center().flex_wrap();
                         for (val, label, id_sfx, ent) in [
-                            (corallum_workspace::UpdateChannel::Stable, "Stable", "stable", e_s),
-                            (corallum_workspace::UpdateChannel::Beta, "Beta", "beta", e_b),
-                            (corallum_workspace::UpdateChannel::Disabled, "Disabled", "off", e_d),
+                            (UpdateChannel::Stable, "Stable", "stable", e_s),
+                            (UpdateChannel::Beta, "Beta", "beta", e_b),
+                            (UpdateChannel::Disabled, "Disabled", "off", e_d),
                         ] {
                             u_row = u_row.child(
                                 if ch == val {
@@ -434,11 +558,13 @@ impl MainShell {
                                 }
                                 .compact()
                                 .label(label)
-                                .on_click(move |_, _window, cx| {
+                                .tooltip("选择检查应用更新所使用的发布通道")
+                                .on_click(move |_, window, cx| {
                                     let state = cx.global_mut::<AppState>();
                                     state.config.config_mut().update_channel = val;
                                     let _ = state.config.save();
                                     ent.update(cx, |_, cx| cx.notify());
+                                    window.refresh();
                                 }),
                             );
                         }
@@ -447,10 +573,12 @@ impl MainShell {
                                 .outline()
                                 .compact()
                                 .label("检查更新")
-                                .on_click(move |_, _window, cx| {
+                                .tooltip("立即从配置的更新源检查是否有新版本")
+                                .on_click(move |_, window, cx| {
                                     e_chk.update(cx, |shell, cx| {
                                         shell.check_for_updates(true, cx);
                                     });
+                                    window.refresh();
                                 }),
                         );
                         col = col.child(
@@ -467,7 +595,7 @@ impl MainShell {
                                         )),
                                 )
                                 .child(u_row)
-                                .when_some(status_msg, |v, msg| {
+                                .when_some(update_status_msg, |v, msg| {
                                     v.child(div().text_xs().text_color(muted_fg).child(msg))
                                 }),
                         );
@@ -501,11 +629,13 @@ impl MainShell {
                                 }
                                 .compact()
                                 .label(n.to_string())
-                                .on_click(move |_, _window, cx| {
+                                .tooltip("设置 Pre-commit Hooks 的最大并行执行数量")
+                                .on_click(move |_, window, cx| {
                                     let state = cx.global_mut::<AppState>();
                                     state.config.config_mut().pre_commit_max_concurrency = n;
                                     let _ = state.config.save();
                                     e_c.update(cx, |_, cx| cx.notify());
+                                    window.refresh();
                                 }),
                             );
                         }
@@ -514,9 +644,10 @@ impl MainShell {
                                 .outline()
                                 .compact()
                                 .label("+ 添加 Hook")
+                                .tooltip("新增一条提交前自动执行的 Pre-commit Hook 检查命令")
                                 .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
                                     let e_in = e_add_h.clone();
+                                    window.close_dialog(cx);
                                     dialogs::prompt_input_dialog(
                                         window,
                                         cx,
@@ -526,41 +657,52 @@ impl MainShell {
                                         None,
                                         i18n::t(lang, "common.create"),
                                         false,
-                                        move |raw, _window, cx| {
+                                        move |raw, window, cx| {
                                             let parts: Vec<&str> =
                                                 raw.splitn(4, '|').map(str::trim).collect();
-                                            if parts.len() < 2
-                                                || parts[0].is_empty()
-                                                || parts[1].is_empty()
+                                            if parts.len() >= 2
+                                                && !parts[0].is_empty()
+                                                && !parts[1].is_empty()
                                             {
-                                                return;
+                                                let args = parts
+                                                    .get(2)
+                                                    .map(|s| {
+                                                        s.split_whitespace()
+                                                            .map(str::to_string)
+                                                            .collect()
+                                                    })
+                                                    .unwrap_or_default();
+                                                let timeout_secs = parts
+                                                    .get(3)
+                                                    .and_then(|s| s.parse::<u64>().ok())
+                                                    .unwrap_or(10)
+                                                    .max(1);
+                                                let hook = PreCommitHook {
+                                                    id: uuid::Uuid::new_v4()
+                                                        .simple()
+                                                        .to_string()[..8]
+                                                        .to_string(),
+                                                    name: parts[0].to_string(),
+                                                    command: parts[1].to_string(),
+                                                    args,
+                                                    timeout_secs,
+                                                    enabled: true,
+                                                };
+                                                let state = cx.global_mut::<AppState>();
+                                                state
+                                                    .config
+                                                    .config_mut()
+                                                    .pre_commit_hooks
+                                                    .push(hook);
+                                                let _ = state.config.save();
                                             }
-                                            let args = parts
-                                                .get(2)
-                                                .map(|s| {
-                                                    s.split_whitespace()
-                                                        .map(str::to_string)
-                                                        .collect()
-                                                })
-                                                .unwrap_or_default();
-                                            let timeout_secs = parts
-                                                .get(3)
-                                                .and_then(|s| s.parse::<u64>().ok())
-                                                .unwrap_or(10)
-                                                .max(1);
-                                            let hook = corallum_workspace::PreCommitHook {
-                                                id: uuid::Uuid::new_v4().simple().to_string()[..8]
-                                                    .to_string(),
-                                                name: parts[0].to_string(),
-                                                command: parts[1].to_string(),
-                                                args,
-                                                timeout_secs,
-                                                enabled: true,
-                                            };
-                                            let state = cx.global_mut::<AppState>();
-                                            state.config.config_mut().pre_commit_hooks.push(hook);
-                                            let _ = state.config.save();
-                                            e_in.update(cx, |_, cx| cx.notify());
+                                            let e_reopen = e_in.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                e_reopen.update(cx, |shell, cx| {
+                                                    shell.open_settings_dialog(window, cx);
+                                                    cx.notify();
+                                                });
+                                            });
                                         },
                                     );
                                 }),
@@ -585,6 +727,11 @@ impl MainShell {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if enabled {
+                                                cx.theme().foreground
+                                            } else {
+                                                muted_fg
+                                            })
                                             .child(hook.name.clone()),
                                     )
                                     .child(
@@ -604,6 +751,7 @@ impl MainShell {
                                             .outline()
                                             .compact()
                                             .label(if enabled { "禁用" } else { "启用" })
+                                            .tooltip("启用或禁用该 Pre-commit Hook 检查项")
                                             .on_click(move |_, window, cx| {
                                                 let state = cx.global_mut::<AppState>();
                                                 if let Some(h) = state
@@ -617,7 +765,7 @@ impl MainShell {
                                                 }
                                                 let _ = state.config.save();
                                                 e_t.update(cx, |_, cx| cx.notify());
-                                                window.close_dialog(cx);
+                                                window.refresh();
                                             }),
                                     )
                                     .child(
@@ -625,6 +773,7 @@ impl MainShell {
                                             .ghost()
                                             .compact()
                                             .label(i18n::t(lang, "common.delete"))
+                                            .tooltip("删除该 Pre-commit Hook 配置")
                                             .on_click(move |_, window, cx| {
                                                 let state = cx.global_mut::<AppState>();
                                                 state
@@ -634,7 +783,7 @@ impl MainShell {
                                                     .retain(|h| h.id != hid_d);
                                                 let _ = state.config.save();
                                                 e_d.update(cx, |_, cx| cx.notify());
-                                                window.close_dialog(cx);
+                                                window.refresh();
                                             }),
                                     ),
                             );
@@ -642,17 +791,27 @@ impl MainShell {
                         col = col.child(h_col);
                     }
 
+                    // Show any Explorer / settings error banner inline.
+                    let err_msg = entity.read(cx).manager_error.clone();
+                    if let Some(err) = err_msg {
+                        col = col.child(div().text_xs().text_color(danger).child(err));
+                    }
+
                     col = col.child(
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(format!(
-                                "配置文件：{}",
-                                AppState::get(cx).config.file_path().display()
-                            )),
+                            .child(format!("配置文件：{}", config_path.display())),
                     );
 
-                    content.child(col)
+                    content.child(
+                        div()
+                            .id("settings-dialog-scroll")
+                            .w_full()
+                            .max_h(px(520.))
+                            .overflow_y_scrollbar()
+                            .child(col),
+                    )
                 })
                 .footer(
                     h_flex()
@@ -661,7 +820,8 @@ impl MainShell {
                         .child(
                             Button::new("settings-close")
                                 .outline()
-                                .label(i18n::t(lang, "common.close"))
+                                .label(i18n::t(initial_lang, "common.close"))
+                                .tooltip("关闭设置对话框")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .into_any_element(),

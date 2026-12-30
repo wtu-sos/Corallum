@@ -40,7 +40,7 @@ impl MainShell {
             None,
             i18n::t(lang, "common.create"),
             false,
-            move |name, _window, cx| {
+            move |name, window, cx| {
                 if name.is_empty() {
                     return;
                 }
@@ -52,8 +52,7 @@ impl MainShell {
                     cx.global_mut::<AppState>().active_workspace_id = Some(ws.id);
                     AppState::persist(cx);
                     entity.update(cx, |shell, cx| {
-                        shell.reconcile_watchers_and_poller(cx);
-                        cx.notify();
+                        shell.sync_tabs_for_workspace(window, cx);
                     });
                 }
             },
@@ -105,15 +104,15 @@ impl MainShell {
             .map(|tab| tab.repo.read(cx).root.display().to_string());
         let lang = AppState::language(cx);
         let entity = cx.entity().clone();
-        dialogs::prompt_input_dialog(
+        dialogs::prompt_directory_dialog(
             window,
             cx,
             i18n::t(lang, "ws.add_repo"),
-            "输入本地仓库路径：",
+            "选择或输入本地仓库路径：",
             r"例如：D:\work\client",
             current_path.as_deref(),
+            "选择 Git 仓库目录",
             i18n::t(lang, "common.ok"),
-            false,
             move |raw, _window, cx| {
                 if raw.is_empty() {
                     return;
@@ -157,7 +156,7 @@ impl MainShell {
             None,
             i18n::t(lang, "common.ok"),
             false,
-            move |raw, _window, cx| {
+            move |raw, window, cx| {
                 if raw.is_empty() {
                     return;
                 }
@@ -180,8 +179,7 @@ impl MainShell {
                             } else {
                                 format!("已导入工作区“{name}”")
                             });
-                            shell.reconcile_watchers_and_poller(cx);
-                            cx.notify();
+                            shell.sync_tabs_for_workspace(window, cx);
                         });
                     }
                     Err(err) => {
@@ -276,12 +274,12 @@ impl MainShell {
                             }
                             .flex_1()
                             .label(i18n::t(lang, "header.workspace_none"))
+                            .tooltip("切换到无工作区模式（显示最近仓库列表）")
                             .on_click(move |_, window, cx| {
                                 cx.global_mut::<AppState>().active_workspace_id = None;
                                 AppState::persist(cx);
                                 entity_none.update(cx, |shell, cx| {
-                                    shell.reconcile_watchers_and_poller(cx);
-                                    cx.notify();
+                                    shell.sync_tabs_for_workspace(window, cx);
                                 });
                                 window.close_dialog(cx);
                             }),
@@ -311,14 +309,14 @@ impl MainShell {
                                     }
                                     .flex_1()
                                     .label(label)
+                                    .tooltip("切换到该工作区并同步顶部仓库标签页")
                                     .on_click(
                                         move |_, window, cx| {
                                             cx.global_mut::<AppState>().active_workspace_id =
                                                 Some(ws_id);
                                             AppState::persist(cx);
                                             entity_sel.update(cx, |shell, cx| {
-                                                shell.reconcile_watchers_and_poller(cx);
-                                                cx.notify();
+                                                shell.sync_tabs_for_workspace(window, cx);
                                             });
                                             window.close_dialog(cx);
                                         },
@@ -329,6 +327,7 @@ impl MainShell {
                                         .ghost()
                                         .compact()
                                         .label(format!("色:{color_name}"))
+                                        .tooltip("切换该工作区的标识颜色")
                                         .on_click(move |_, _window, cx| {
                                             let name = cx
                                                 .global::<AppState>()
@@ -348,6 +347,7 @@ impl MainShell {
                                         .ghost()
                                         .compact()
                                         .label(i18n::t(lang, "common.delete"))
+                                        .tooltip("删除该工作区配置（不会删除本地仓库文件）")
                                         .on_click(move |_, window, cx| {
                                             let _ = cx
                                                 .global_mut::<AppState>()
@@ -360,8 +360,7 @@ impl MainShell {
                                             }
                                             AppState::persist(cx);
                                             entity_del.update(cx, |shell, cx| {
-                                                shell.reconcile_watchers_and_poller(cx);
-                                                cx.notify();
+                                                shell.sync_tabs_for_workspace(window, cx);
                                             });
                                             window.close_dialog(cx);
                                         }),
@@ -383,6 +382,7 @@ impl MainShell {
                                     .outline()
                                     .compact()
                                     .label(i18n::t(lang, "ws.new_ws"))
+                                    .tooltip("创建一个新的命名工作区")
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_new.update(cx, |shell, cx| {
@@ -395,6 +395,7 @@ impl MainShell {
                                     .outline()
                                     .compact()
                                     .label(i18n::t(lang, "ws.import"))
+                                    .tooltip("从 .gitworkspace 文件导入团队共享工作区配置")
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_imp.update(cx, |shell, cx| {
@@ -408,6 +409,7 @@ impl MainShell {
                                         .outline()
                                         .compact()
                                         .label(i18n::t(lang, "ws.export"))
+                                        .tooltip("将当前工作区导出为 .gitworkspace 共享文件")
                                         .on_click(move |_, window, cx| {
                                             window.close_dialog(cx);
                                             e_exp.update(cx, |shell, cx| {
@@ -427,6 +429,7 @@ impl MainShell {
                             Button::new("ws-dialog-close")
                                 .outline()
                                 .label(i18n::t(lang, "common.close"))
+                                .tooltip("关闭工作区管理对话框")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .into_any_element(),

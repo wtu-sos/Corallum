@@ -165,6 +165,7 @@ impl MainShell {
                     } else {
                         "Pull: 默认"
                     })
+                    .tooltip("切换批量 Pull 是否仅允许快进合并（--ff-only）")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.batch_ff_only = !this.batch_ff_only;
                         cx.notify();
@@ -176,6 +177,7 @@ impl MainShell {
                     .compact()
                     .loading(self.batch_running)
                     .label("全部 Fetch")
+                    .tooltip("并行对当前工作区中的所有仓库执行 git fetch")
                     .on_click(cx.listener(|this, _, _window, cx| this.run_batch_remote(false, cx))),
             )
             .child(
@@ -184,6 +186,7 @@ impl MainShell {
                     .compact()
                     .loading(self.batch_running)
                     .label("全部 Pull")
+                    .tooltip("并行对当前工作区中的所有仓库执行 git pull")
                     .on_click(cx.listener(|this, _, _window, cx| this.run_batch_remote(true, cx))),
             );
 
@@ -195,6 +198,7 @@ impl MainShell {
                     .outline()
                     .compact()
                     .label(format!("重试失败 ({})", report.failed_count()))
+                    .tooltip("仅重新执行上次批量操作失败的仓库")
                     .on_click(cx.listener(|this, _, _window, cx| this.retry_failed_batch(cx))),
             );
         }

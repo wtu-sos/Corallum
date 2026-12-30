@@ -488,6 +488,40 @@ pub fn list_stashes(runner: &CliRunner, repo_path: &Path) -> Result<Vec<StashEnt
     Ok(entries)
 }
 
+/// Read stash entries directly from `<common_dir>/logs/refs/stash` without
+/// spawning `git stash list`.
+///
+/// Entries are ordered newest-first (`index = 0` is the newest stash).
+/// Returns an empty list when the stash reflog does not exist.
+pub fn list_stashes_fast(common_dir: &Path) -> Result<Vec<StashEntry>, OpsError> {
+    let stash_log = common_dir.join("logs").join("refs").join("stash");
+    let content = match std::fs::read_to_string(&stash_log) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(OpsError::Io {
+                path: stash_log,
+                source: err,
+            });
+        }
+    };
+    let mut entries = Vec::new();
+    for line in content.lines().rev() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((_meta, message)) = line.split_once('\t') else {
+            continue;
+        };
+        entries.push(StashEntry {
+            index: entries.len(),
+            message: message.to_string(),
+        });
+    }
+    Ok(entries)
+}
+
 /// Create a stash entry (optionally including untracked files).
 pub fn stash_push(
     runner: &CliRunner,

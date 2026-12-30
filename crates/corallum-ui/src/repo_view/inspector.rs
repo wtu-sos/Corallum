@@ -1,8 +1,6 @@
 //! Right-hand inspector pane: selected commit details, changed file list and
 //! the virtualized Unified/Split diff viewer (`gpui-component` `Diff`).
 
-use std::path::PathBuf;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -10,14 +8,11 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use corallum_core::advanced_ops::{self, ResetMode};
 use corallum_core::diff::FileDiffStatus;
 use corallum_core::external_tools;
-use corallum_core::patch_io;
 
 use super::{DiffSelection, InspectorMode, RepoView, format_timestamp};
 use crate::app_state::AppState;
-use crate::dialogs;
 use crate::widgets;
 
 fn status_label(status: FileDiffStatus) -> &'static str {
@@ -67,7 +62,25 @@ impl RepoView {
                     cx.notify();
                 }))
             };
-        let details_btn = tab_btn("insp-details", InspectorMode::Details, "详情", cx);
+        let changes_count = self.commit_changes.len();
+        let details_btn = tab_btn("insp-details", InspectorMode::Details, "提交", cx);
+        let changes_label = if changes_count > 0 {
+            format!("变更 ({changes_count})")
+        } else {
+            "变更".to_string()
+        };
+        let changes_btn = widgets::underline_tab(
+            format!("insp-changes:{}", self.id),
+            changes_label,
+            self.inspector_mode == InspectorMode::Changes,
+            primary,
+            fg,
+            muted_fg,
+        )
+        .on_click(cx.listener(|this, _, _window, cx| {
+            this.inspector_mode = InspectorMode::Changes;
+            cx.notify();
+        }));
         let history_btn = tab_btn("insp-history", InspectorMode::FileHistory, "历史", cx);
         let blame_btn = tab_btn("insp-blame", InspectorMode::Blame, "Blame", cx);
         let tree_btn = tab_btn("insp-tree", InspectorMode::Tree, "文件树", cx);
@@ -80,6 +93,7 @@ impl RepoView {
             .border_b_1()
             .border_color(border)
             .child(details_btn)
+            .child(changes_btn)
             .child(history_btn)
             .child(blame_btn)
             .child(tree_btn)
@@ -96,18 +110,28 @@ impl RepoView {
             });
 
         let body: AnyElement = match self.inspector_mode {
-            InspectorMode::Details => v_flex()
+            InspectorMode::Details => div()
+                .id(ElementId::from(format!("inspector-meta:{}", self.id)))
+                .size_full()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(self.render_commit_summary(cx))
+                .into_any_element(),
+            InspectorMode::Changes => v_flex()
                 .size_full()
                 .min_h_0()
                 .child(
                     div()
+                        .id(ElementId::from(format!(
+                            "inspector-changes-files:{}",
+                            self.id
+                        )))
                         .w_full()
                         .max_h(px(220.))
                         .border_b_1()
                         .border_color(border)
                         .overflow_y_scrollbar()
-                        .id(ElementId::from(format!("inspector-meta:{}", self.id)))
-                        .child(self.render_commit_summary(cx)),
+                        .child(self.render_commit_files_list(cx)),
                 )
                 .child(self.render_diff_toolbar(cx))
                 .child(div().flex_1().min_h_0().child(self.render_diff_content(cx)))
@@ -131,10 +155,7 @@ impl RepoView {
 
     fn render_commit_summary(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
-        let primary = theme.primary;
-        let mono = theme.mono_font_family.clone();
 
         let mut col = v_flex().gap_1p5().px_3().py_2().w_full();
 
@@ -215,19 +236,6 @@ impl RepoView {
                 },
                 muted_fg,
             ));
-        let oid_cp = detail.id.clone();
-        let oid_rev = detail.id.clone();
-        let is_merge = detail.parent_ids.len() > 1;
-        let oid_soft = detail.id.clone();
-        let oid_mixed = detail.id.clone();
-        let oid_hard = detail.id.clone();
-        let short_hard = detail.short_id.clone();
-        let oid_patch = detail.id.clone();
-        let oid_irb = detail.id.clone();
-        let oid_bisect = detail.id.clone();
-        let git_dir_cp = self.repo.read(cx).git_dir.clone();
-        let git_dir_rev = git_dir_cp.clone();
-
         if let Some(sig) = &self.commit_signature
             && sig.status != corallum_core::ops::SignatureStatus::None
         {
@@ -243,167 +251,23 @@ impl RepoView {
             ));
         }
 
-        col = col.child(
-            h_flex()
-                .w_full()
-                .gap_1()
-                .flex_wrap()
-                .child(
-                    Button::new(format!("commit-irb:{}", self.id))
-                        .outline()
-                        .compact()
-                        .label("交互式 Rebase")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.begin_interactive_rebase(oid_irb.clone(), window, cx);
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-bisect:{}", self.id))
-                        .ghost()
-                        .compact()
-                        .label("Bisect 起点")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let good = oid_bisect.clone();
-                            this.run_simple_op("启动 Bisect", cx, move |runner, root| {
-                                corallum_core::bisect::bisect_start(&runner, &root, "HEAD", &good)
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            });
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-cp:{}", self.id))
-                        .outline()
-                        .compact()
-                        .label("Cherry-pick")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let oid = oid_cp.clone();
-                            let gd = git_dir_cp.clone();
-                            this.run_simple_op("Cherry-pick", cx, move |runner, root| {
-                                advanced_ops::cherry_pick(&runner, &root, &gd, &oid)
-                                    .map(|_| ())
-                                    .map_err(|err| err.to_string())
-                            });
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-rev:{}", self.id))
-                        .outline()
-                        .compact()
-                        .label("Revert")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let oid = oid_rev.clone();
-                            let gd = git_dir_rev.clone();
-                            let mainline = is_merge.then_some(1);
-                            this.run_simple_op("Revert", cx, move |runner, root| {
-                                advanced_ops::revert(&runner, &root, &gd, &oid, mainline)
-                                    .map(|_| ())
-                                    .map_err(|err| err.to_string())
-                            });
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-reset-soft:{}", self.id))
-                        .ghost()
-                        .compact()
-                        .label("Reset Soft")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let oid = oid_soft.clone();
-                            this.run_simple_op("Reset Soft", cx, move |runner, root| {
-                                advanced_ops::reset(&runner, &root, &oid, ResetMode::Soft)
-                                    .map_err(|err| err.to_string())
-                            });
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-reset-mixed:{}", self.id))
-                        .ghost()
-                        .compact()
-                        .label("Reset Mixed")
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            let oid = oid_mixed.clone();
-                            this.run_simple_op("Reset Mixed", cx, move |runner, root| {
-                                advanced_ops::reset(&runner, &root, &oid, ResetMode::Mixed)
-                                    .map_err(|err| err.to_string())
-                            });
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-reset-hard:{}", self.id))
-                        .ghost()
-                        .compact()
-                        .label("Reset Hard")
-                        .on_click(cx.listener(move |_this, _, window, cx| {
-                            let entity = cx.entity();
-                            let oid = oid_hard.clone();
-                            let short = short_hard.clone();
-                            dialogs::confirm_dialog(
-                                window,
-                                cx,
-                                format!("Hard Reset 到 {short}"),
-                                "警告：Hard Reset 将丢弃所有未提交的追踪文件修改！确定继续吗？",
-                                "确定 Reset --hard",
-                                true,
-                                move |_, _, cx| {
-                                    let oid = oid.clone();
-                                    entity.update(cx, |this, cx| {
-                                        this.run_simple_op(
-                                            "Reset Hard",
-                                            cx,
-                                            move |runner, root| {
-                                                advanced_ops::reset(
-                                                    &runner,
-                                                    &root,
-                                                    &oid,
-                                                    ResetMode::Hard,
-                                                )
-                                                .map_err(|err| err.to_string())
-                                            },
-                                        );
-                                    });
-                                },
-                            );
-                        })),
-                )
-                .child(
-                    Button::new(format!("commit-patch:{}", self.id))
-                        .ghost()
-                        .compact()
-                        .label("生成补丁")
-                        .on_click(cx.listener(move |_this, _, window, cx| {
-                            let entity = cx.entity();
-                            let oid = oid_patch.clone();
-                            dialogs::prompt_input_dialog(
-                                window,
-                                cx,
-                                "导出补丁 (format-patch)",
-                                "输入补丁输出目录路径：",
-                                r"例如：D:\temp\patches",
-                                None,
-                                "导出",
-                                false,
-                                move |dir, _window, cx| {
-                                    if dir.is_empty() {
-                                        return;
-                                    }
-                                    let out = PathBuf::from(dir);
-                                    let oid = oid.clone();
-                                    entity.update(cx, |this, cx| {
-                                        this.run_simple_op(
-                                            "导出补丁",
-                                            cx,
-                                            move |runner, root| {
-                                                patch_io::format_patch(&runner, &root, &oid, &out)
-                                                    .map(|_| ())
-                                                    .map_err(|err| err.to_string())
-                                            },
-                                        );
-                                    });
-                                },
-                            );
-                        })),
-                ),
-        );
+        col = col.child(div().pt_1().child(self.render_commit_files_list(cx)));
+        col.into_any_element()
+    }
+
+    fn render_commit_files_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono = theme.mono_font_family.clone();
+
+        let mut col = v_flex().gap_1().px_3().py_2().w_full();
+        let Some(detail) = self.commit_detail.clone() else {
+            return col
+                .child(div().text_xs().text_color(muted_fg).child("未选择提交"))
+                .into_any_element();
+        };
 
         col = col.child(widgets::section_title(
             format!("变更文件 ({})", self.commit_changes.len()),
@@ -441,6 +305,7 @@ impl RepoView {
                 .cursor_pointer()
                 .hover(|style| style.bg(muted.opacity(0.5)))
                 .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.inspector_mode = InspectorMode::Changes;
                     this.load_diff(click_selection.clone(), false, cx);
                     cx.notify();
                 }));
@@ -551,6 +416,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label(toggle_label)
+                    .tooltip("在交互式 Hunk/行级暂存视图与语法高亮预览视图之间切换")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.hunk_staging_mode = !this.hunk_staging_mode;
                         cx.notify();
@@ -565,6 +431,7 @@ impl RepoView {
                     .ghost()
                     .compact()
                     .label("历史")
+                    .tooltip("查看当前文件的跨重命名提交历史（git log --follow）")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.open_file_history(hist_path.clone(), cx);
                     })),
@@ -574,6 +441,7 @@ impl RepoView {
                     .ghost()
                     .compact()
                     .label("Blame")
+                    .tooltip("查看当前文件逐行归属提交与作者（git blame）")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.open_blame(blame_path.clone(), None, false, cx);
                     })),
@@ -585,6 +453,7 @@ impl RepoView {
                     .ghost()
                     .compact()
                     .label("外部 Diff")
+                    .tooltip("使用设置中配置的外部 Diff 工具打开当前文件对比")
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         let Some((program, args)) = AppState::resolve_diff_tool(cx) else {
                             this.notice = Some((
@@ -625,6 +494,7 @@ impl RepoView {
                 .outline()
                 .compact()
                 .label(mode_label)
+                .tooltip("在 Unified（单列）与 Split（左右双栏）Diff 布局之间切换")
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.toggle_diff_mode(cx);
                 })),
@@ -635,6 +505,7 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label("加载完整 Diff")
+                    .tooltip("忽略大小与行数截断保护，强制加载该文件的完整差异")
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(selection) = this.diff_selection.clone() {
                             this.load_diff(selection, true, cx);
