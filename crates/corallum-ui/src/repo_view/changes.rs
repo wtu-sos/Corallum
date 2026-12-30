@@ -165,7 +165,7 @@ impl RepoView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_sm()
+                                .text_xs()
                                 .child(entry.path.clone()),
                         )
                         .child(
@@ -565,6 +565,7 @@ impl RepoView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .font_weight(FontWeight::MEDIUM)
                             .child((*folder).to_string()),
                     )
                     .child(div().text_color(muted_fg).child(format!("{count}")))
@@ -644,9 +645,13 @@ impl RepoView {
                     let p = dbl_path.clone();
                     match kind {
                         ChangeKind::Staged => {
-                            this.run_simple_op_scoped(
+                            let undo_path = p.clone();
+                            this.run_simple_op_with_undo(
                                 "取消暂存",
-                                RefreshScope::STATUS,
+                                Some(crate::repo_entity::UndoAction::StagePaths {
+                                    paths: vec![undo_path.clone()],
+                                    label: format!("取消暂存 {undo_path}"),
+                                }),
                                 cx,
                                 move |runner, root| {
                                     ops::unstage_files(&runner, &root, &[p], unborn)
@@ -655,9 +660,13 @@ impl RepoView {
                             );
                         }
                         ChangeKind::Unstaged | ChangeKind::Untracked => {
-                            this.run_simple_op_scoped(
+                            let undo_path = p.clone();
+                            this.run_simple_op_with_undo(
                                 "暂存文件",
-                                RefreshScope::STATUS,
+                                Some(crate::repo_entity::UndoAction::UnstagePaths {
+                                    paths: vec![undo_path.clone()],
+                                    label: format!("暂存 {undo_path}"),
+                                }),
                                 cx,
                                 move |runner, root| {
                                     ops::stage_files(&runner, &root, &[p])
@@ -845,7 +854,7 @@ impl RepoView {
                     .child(format!("{orig} →")),
             );
         }
-        label = label.child(div().text_sm().truncate().child(display_name.to_string()));
+        label = label.child(div().text_xs().truncate().child(display_name.to_string()));
         row.child(label).into_any_element()
     }
 
@@ -1254,6 +1263,7 @@ impl RepoView {
         self.notice = None;
         let runner = AppState::runner(cx);
         let root = self.repo.read(cx).root.clone();
+        let prev_head_oid = self.repo.read(cx).head_oid().map(str::to_string);
         let platform = AppState::platform(cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -1272,6 +1282,20 @@ impl RepoView {
                 this.progress = None;
                 match result {
                     Ok(()) => {
+                        if let Some(prev_oid) = prev_head_oid {
+                            let label = if amend {
+                                "Amend 提交".to_string()
+                            } else {
+                                "提交".to_string()
+                            };
+                            this.repo.update(cx, |repo, _| {
+                                repo.push_undo(crate::repo_entity::UndoAction::RestoreHead {
+                                    prev_oid,
+                                    hard: false,
+                                    label,
+                                });
+                            });
+                        }
                         this.notice = Some((
                             if amend {
                                 "Amend 提交 成功".to_string()

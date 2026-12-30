@@ -8,6 +8,7 @@ mod changes;
 mod commit_context_menu;
 mod graph;
 mod hunk_view;
+mod image_diff;
 mod inspector;
 mod inspector_tabs;
 mod interactive_rebase;
@@ -180,8 +181,18 @@ pub struct RepoView {
     hunk_rows: hunk_view::HunkRowIndex,
     /// Cached row sizes aligned 1:1 with `hunk_rows` for `v_virtual_list`.
     hunk_sizes: Rc<Vec<Size<Pixels>>>,
+    /// Precomputed word-level inline diff highlight ranges for hunk lines.
+    hunk_word_highlights: Arc<hunk_view::HunkWordHighlights>,
+    /// Loaded state for the visual Image Diff viewer (side-by-side / swipe).
+    pub image_diff: Option<image_diff::ImageDiffState>,
+    pub image_diff_loading: bool,
+    pub image_diff_error: Option<String>,
+    image_diff_seq: u64,
     /// Persistent scroll handle for the commit graph virtual list.
     graph_scroll_handle: VirtualListScrollHandle,
+    /// Target commit OID waiting to be scrolled into view after a graph reload
+    /// or pagination step, with remaining load-more attempts.
+    pending_scroll_oid: Option<(String, u8)>,
     /// Persistent scroll handle for the left sidebar virtual list.
     sidebar_scroll_handle: VirtualListScrollHandle,
     /// Cached flattened row model for the left sidebar.
@@ -226,6 +237,8 @@ pub struct RepoView {
     pub last_line_anchor: Option<(usize, usize)>,
     /// Reflog entries and loading state.
     pub reflog_entries: Vec<ReflogEntry>,
+    /// Live search filter input for Reflog entries.
+    pub reflog_filter_input: Entity<InputState>,
     pub reflog_loading: bool,
     /// Commit graph filter controls and results.
     pub filter_open: bool,
@@ -298,6 +311,8 @@ impl RepoView {
         let filter_author_input = cx.new(|cx| InputState::new(window, cx).placeholder("作者"));
         let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径"));
         let sidebar_filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let reflog_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索 SHA / HEAD@{n} / 操作描述…"));
         let tree_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件或目录…"));
         let tree_filter_sub = cx.observe(&tree_filter_input, |this, _, cx| {
@@ -333,7 +348,13 @@ impl RepoView {
             diff_raw: None,
             hunk_rows: Vec::new(),
             hunk_sizes: Rc::new(Vec::new()),
+            hunk_word_highlights: Arc::new(BTreeMap::new()),
+            image_diff: None,
+            image_diff_loading: false,
+            image_diff_error: None,
+            image_diff_seq: 0,
             graph_scroll_handle: VirtualListScrollHandle::new(),
+            pending_scroll_oid: None,
             sidebar_scroll_handle: VirtualListScrollHandle::new(),
             sidebar_cache: None,
             hunk_scroll_handle: VirtualListScrollHandle::new(),
@@ -356,6 +377,7 @@ impl RepoView {
             selected_hunk_lines: BTreeMap::new(),
             last_line_anchor: None,
             reflog_entries: Vec::new(),
+            reflog_filter_input,
             reflog_loading: false,
             filter_open: false,
             repo_tools_open: false,
@@ -502,6 +524,36 @@ impl RepoView {
             )
         };
 
+        if let Some((target_oid, remaining)) = self.pending_scroll_oid.clone() {
+            let found_row = {
+                let repo = self.repo.read(cx);
+                let synthetic = usize::from(!repo.status.is_clean());
+                repo.commits
+                    .iter()
+                    .position(|c| c.id == target_oid)
+                    .map(|idx| idx + synthetic)
+            };
+            if let Some(row_idx) = found_row {
+                self.pending_scroll_oid = None;
+                self.graph_scroll_handle
+                    .scroll_to_item(row_idx, ScrollStrategy::Center);
+            } else {
+                let (loading, has_more) = {
+                    let repo = self.repo.read(cx);
+                    (
+                        repo.graph_loading || repo.refreshing,
+                        repo.next_cursor.is_some(),
+                    )
+                };
+                if !loading && has_more && remaining > 0 {
+                    self.pending_scroll_oid = Some((target_oid, remaining - 1));
+                    self.repo.update(cx, |repo, cx| repo.load_more_commits(cx));
+                } else if !loading {
+                    self.pending_scroll_oid = None;
+                }
+            }
+        }
+
         if !has_selected
             && commits_len > 0
             && let Some(oid) = head_oid
@@ -551,10 +603,64 @@ impl RepoView {
         self.diff_raw = None;
         self.hunk_rows.clear();
         self.hunk_sizes = Rc::new(Vec::new());
+        self.hunk_word_highlights = Arc::new(BTreeMap::new());
+        self.image_diff = None;
+        self.image_diff_loading = false;
+        self.image_diff_error = None;
+        self.image_diff_seq = self.image_diff_seq.wrapping_add(1);
         self.hunk_scroll_handle.set_offset(point(px(0.), px(0.)));
         self.diff_error = None;
         self.diff_loading = false;
         self.diff_seq = self.diff_seq.wrapping_add(1);
+    }
+
+    /// Switch to the commit graph, ensure `branch_ref_key` (if provided) is
+    /// visible, select `oid`, and scroll the graph directly to that commit.
+    pub fn jump_to_commit_in_graph(
+        &mut self,
+        oid: String,
+        branch_ref_key: Option<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.center_mode = CenterMode::Graph;
+        if self.filter_results.is_some() {
+            self.filter_results = None;
+            self.filter_loading = false;
+            self.filter_seq = self.filter_seq.wrapping_add(1);
+        }
+        let reloaded = if let Some((ref_key, is_current)) = branch_ref_key {
+            self.repo.update(cx, |repo, cx| {
+                repo.ensure_branch_visible(&ref_key, is_current, cx)
+            })
+        } else {
+            false
+        };
+        self.select_commit(oid.clone(), cx);
+
+        let (found_row, has_more) = {
+            let repo = self.repo.read(cx);
+            let synthetic = usize::from(!repo.status.is_clean());
+            let row = repo
+                .commits
+                .iter()
+                .position(|c| c.id == oid)
+                .map(|idx| idx + synthetic);
+            (row, repo.next_cursor.is_some())
+        };
+        if !reloaded && let Some(row_idx) = found_row {
+            self.pending_scroll_oid = None;
+            self.graph_scroll_handle
+                .scroll_to_item(row_idx, ScrollStrategy::Center);
+        } else if reloaded || has_more {
+            self.pending_scroll_oid = Some((oid, 15));
+            if !reloaded {
+                self.repo.update(cx, |repo, cx| repo.load_more_commits(cx));
+            }
+        } else {
+            self.pending_scroll_oid = None;
+            self.notice = Some(("未在当前提交图中找到该提交".to_string(), false));
+        }
+        cx.notify();
     }
 
     /// Select a commit in the graph and load its details and changed files.
@@ -688,6 +794,22 @@ impl RepoView {
         self.diff_raw = None;
         self.hunk_rows.clear();
         self.hunk_sizes = Rc::new(Vec::new());
+        self.hunk_word_highlights = Arc::new(BTreeMap::new());
+        self.image_diff = None;
+        self.image_diff_error = None;
+        self.image_diff_seq = self.image_diff_seq.wrapping_add(1);
+
+        let image_path = match &selection {
+            DiffSelection::Commit { path, .. }
+            | DiffSelection::Staged(path)
+            | DiffSelection::Unstaged(path)
+            | DiffSelection::Untracked(path) => path.clone(),
+        };
+        if corallum_core::tree::is_supported_image(&image_path) {
+            self.load_image_diff(&selection, cx);
+        } else {
+            self.image_diff_loading = false;
+        }
 
         let runner = AppState::runner(cx);
         let root = self.repo.read(cx).root.clone();
@@ -786,9 +908,11 @@ impl RepoView {
         };
 
         let (hunk_rows, hunk_sizes) = hunk_view::build_hunk_index(&file_diff);
+        let hunk_word_highlights = hunk_view::build_hunk_word_highlights(&file_diff);
         self.diff_raw = Some(Arc::new(file_diff));
         self.hunk_rows = hunk_rows;
         self.hunk_sizes = hunk_sizes;
+        self.hunk_word_highlights = hunk_word_highlights;
         self.diff_meta = Some(meta);
         self.diff_state = state;
         self.diff_error = None;
@@ -842,6 +966,8 @@ impl RepoView {
         let busy = self.busy_label.is_some();
         let refresh_btn = Button::new("repo-refresh")
             .ghost()
+            .compact()
+            .icon(widgets::btn_icon("icons/refresh-cw.svg"))
             .label(if busy { "同步中…" } else { "刷新" })
             .tooltip("重新读取工作区状态、分支、提交图、Stash 与子模块")
             .loading(busy)
@@ -851,26 +977,34 @@ impl RepoView {
             }));
         let fetch_btn = Button::new("repo-fetch")
             .ghost()
+            .compact()
+            .icon(widgets::btn_icon("icons/cloud-download.svg"))
             .label("Fetch")
             .tooltip("从远程仓库拉取最新提交与引用（不修改本地工作区）")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Fetch, cx)));
         let pull_btn = Button::new("repo-pull")
             .ghost()
+            .compact()
+            .icon(widgets::btn_icon("icons/arrow-down-to-line.svg"))
             .label("Pull")
             .tooltip("从远程仓库拉取并合并到当前分支")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Pull, cx)));
         let push_btn = Button::new("repo-push")
             .ghost()
+            .compact()
+            .icon(widgets::btn_icon("icons/arrow-up-from-line.svg"))
             .label("Push")
             .tooltip("将当前分支的本地提交推送到远程仓库")
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Push, cx)));
+        let lang = AppState::language(cx);
         let reveal_btn = Button::new("repo-reveal")
             .ghost()
             .compact()
-            .label("目录")
+            .icon(widgets::btn_icon("icons/folder-open.svg"))
+            .label(crate::i18n::t(lang, "toolbar.reveal"))
             .tooltip("在资源管理器中显示")
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
@@ -883,7 +1017,8 @@ impl RepoView {
         let terminal_btn = Button::new("repo-terminal")
             .ghost()
             .compact()
-            .label("终端")
+            .icon(widgets::btn_icon("icons/terminal.svg"))
+            .label(crate::i18n::t(lang, "toolbar.terminal"))
             .tooltip("在终端中打开")
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
@@ -894,72 +1029,113 @@ impl RepoView {
                 cx.notify();
             }));
 
+        let branch_chip = h_flex()
+            .px_1p5()
+            .py_0p5()
+            .gap_1()
+            .items_center()
+            .rounded_none()
+            .border_1()
+            .border_color(border)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().foreground)
+            .child(
+                widgets::btn_icon("icons/git-branch.svg")
+                    .size(px(12.))
+                    .text_color(primary),
+            )
+            .child(head_label);
+
         let mut bar = h_flex()
             .w_full()
+            .flex_shrink_0()
             .px_3()
             .py_1p5()
-            .gap_1p5()
+            .gap_2()
             .items_center()
             .border_b_1()
             .border_color(border)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
-            )
-            .child(widgets::chip(head_label, primary.opacity(0.12), primary));
+            .child(div().text_sm().font_weight(FontWeight::BLACK).child(name))
+            .child(branch_chip);
 
         if ahead > 0 || behind > 0 {
-            bar = bar.child(widgets::chip(
+            bar = bar.child(widgets::outline_chip(
                 format!("⇡{ahead} ⇣{behind}"),
-                muted,
+                border,
                 muted_fg,
             ));
         }
         if dirty > 0 {
-            bar = bar.child(widgets::chip(format!("● {dirty}"), muted, muted_fg));
+            bar = bar.child(widgets::chip(format!("● {dirty}"), primary, primary_fg));
         }
-        let _ = primary_fg;
         if let Some(label) = &self.busy_label {
             bar = bar.child(div().text_xs().text_color(muted_fg).child(label.clone()));
         }
         if let Some(progress) = &self.progress {
             bar = bar.child(div().text_xs().text_color(muted_fg).child(progress.clone()));
         }
-        let more_btn = if self.repo_tools_open {
-            Button::new("repo-more-tools").outline()
-        } else {
-            Button::new("repo-more-tools").ghost()
-        }
-        .compact()
-        .label(if self.repo_tools_open {
-            "更多 ▴"
-        } else {
-            "更多 ▾"
-        })
-        .tooltip("展开或收起低频工具栏（Git Flow、LFS、补丁、归档）")
-        .on_click(cx.listener(|this, _, _window, cx| {
-            this.repo_tools_open = !this.repo_tools_open;
-            cx.notify();
-        }));
+        let more_btn = Button::new("repo-more-tools")
+            .ghost()
+            .compact()
+            .icon(widgets::btn_icon(if self.repo_tools_open {
+                "icons/chevron-up.svg"
+            } else {
+                "icons/chevron-down.svg"
+            }))
+            .label(crate::i18n::t(lang, "toolbar.more"))
+            .tooltip("展开或收起低频工具栏（Git Flow、LFS、补丁、归档）")
+            .on_click(cx.listener(|this, _, _window, cx| {
+                this.repo_tools_open = !this.repo_tools_open;
+                cx.notify();
+            }));
 
         bar = bar
             .child(div().flex_1())
-            .child(refresh_btn.compact())
-            .child(fetch_btn.compact())
-            .child(pull_btn.compact())
-            .child(push_btn.compact())
+            .when_some(
+                self.repo
+                    .read(cx)
+                    .peek_undo()
+                    .map(|u| u.label().to_string()),
+                |row, undo_label| {
+                    row.child(
+                        Button::new("repo-undo")
+                            .ghost()
+                            .compact()
+                            .icon(widgets::btn_icon("icons/undo-2.svg"))
+                            .label("撤销")
+                            .tooltip(format!("撤销上次操作：{undo_label}（Ctrl+Z）"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.execute_undo(window, cx);
+                            })),
+                    )
+                    .child(widgets::toolbar_divider(border))
+                },
+            )
+            .child(refresh_btn)
+            .child(fetch_btn)
+            .child(pull_btn)
+            .child(push_btn)
             .child(widgets::toolbar_divider(border))
             .child(reveal_btn)
             .child(terminal_btn)
-            .child(more_btn);
+            .child(
+                div()
+                    .border_b_2()
+                    .border_color(if self.repo_tools_open {
+                        primary
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .child(more_btn),
+            );
 
         let mut container = v_flex().w_full().child(bar);
         if self.repo_tools_open {
             let patch_btn = Button::new("repo-apply-patch")
                 .ghost()
                 .compact()
+                .icon(widgets::btn_icon("icons/file-diff.svg"))
                 .label("应用补丁")
                 .tooltip("使用 git am 将 .patch 补丁文件应用到当前分支")
                 .on_click(cx.listener(|_this, _, window, cx| {
@@ -990,6 +1166,7 @@ impl RepoView {
             let archive_btn = Button::new("repo-archive")
                 .ghost()
                 .compact()
+                .icon(widgets::btn_icon("icons/archive.svg"))
                 .label("导出归档")
                 .tooltip("将当前选中提交（或 HEAD）导出为 Zip 归档文件")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1032,6 +1209,7 @@ impl RepoView {
             let flow_btn = Button::new("repo-git-flow")
                 .ghost()
                 .compact()
+                .icon(widgets::btn_icon("icons/workflow.svg"))
                 .label("Git Flow")
                 .tooltip("打开 Git Flow 分支工作流对话框（Feature / Release / Hotfix）")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1040,6 +1218,7 @@ impl RepoView {
             let lfs_btn = Button::new("repo-lfs")
                 .ghost()
                 .compact()
+                .icon(widgets::btn_icon("icons/database.svg"))
                 .label("LFS")
                 .tooltip("打开 Git LFS 管理对话框（状态、追踪规则与文件锁）")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1048,16 +1227,18 @@ impl RepoView {
             container = container.child(
                 h_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .px_3()
                     .py_1()
-                    .gap_2()
+                    .gap_1()
                     .items_center()
                     .border_b_1()
                     .border_color(border)
-                    .bg(muted.opacity(0.22))
-                    .child(div().text_xs().text_color(muted_fg).child("更多工具："))
+                    .bg(muted.opacity(0.45))
+                    .child(div().flex_1())
                     .child(flow_btn)
                     .child(lfs_btn)
+                    .child(widgets::toolbar_divider(border))
                     .child(patch_btn)
                     .child(archive_btn),
             );
@@ -1281,15 +1462,16 @@ impl RepoView {
         };
         let primary = theme.primary;
         let muted_fg = theme.muted_foreground;
+        let lang = AppState::language(cx);
         let graph_label = if has_more {
-            format!("提交图 ({commits_len}+)")
+            format!("{} ({commits_len}+)", crate::i18n::t(lang, "tab.graph"))
         } else {
-            format!("提交图 ({commits_len})")
+            format!("{} ({commits_len})", crate::i18n::t(lang, "tab.graph"))
         };
         let changes_label = if dirty > 0 {
-            format!("变更 ({dirty})")
+            format!("{} ({dirty})", crate::i18n::t(lang, "tab.changes"))
         } else {
-            "变更".to_string()
+            crate::i18n::t(lang, "tab.changes").to_string()
         };
         let filter_active = self.filter_open || self.filter_results.is_some();
 
@@ -1342,7 +1524,7 @@ impl RepoView {
             .child(
                 widgets::underline_tab(
                     "center-mode-stats",
-                    "统计",
+                    crate::i18n::t(lang, "tab.stats"),
                     self.center_mode == CenterMode::Stats,
                     primary,
                     fg,
@@ -1474,6 +1656,219 @@ pub enum RemoteOp {
 impl RepoView {
     /// Run a blocking Git operation on the background executor, then refresh
     /// the whole repository and surface success/failure as an inline notice.
+    fn load_image_diff(&mut self, selection: &DiffSelection, cx: &mut Context<Self>) {
+        self.image_diff_loading = true;
+        self.image_diff_error = None;
+        self.image_diff = None;
+        let seq = self.image_diff_seq;
+        let source = match selection {
+            DiffSelection::Commit { commit_id, path } => {
+                corallum_core::tree::ImageDiffSource::Commit {
+                    commit_id: commit_id.clone(),
+                    path: path.clone(),
+                }
+            }
+            DiffSelection::Staged(path) => {
+                corallum_core::tree::ImageDiffSource::Staged(path.clone())
+            }
+            DiffSelection::Unstaged(path) => {
+                corallum_core::tree::ImageDiffSource::Unstaged(path.clone())
+            }
+            DiffSelection::Untracked(path) => {
+                corallum_core::tree::ImageDiffSource::Untracked(path.clone())
+            }
+        };
+        let runner = AppState::runner(cx);
+        let gix_cache = AppState::gix_cache(cx);
+        let (root, key) = {
+            let repo = self.repo.read(cx);
+            (repo.root.clone(), repo.repo_key.clone())
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let gix = gix_cache
+                        .get_or_open(&key, &root)
+                        .map_err(|err| err.to_string())?;
+                    corallum_core::tree::load_image_diff_pair(
+                        &runner,
+                        &gix,
+                        &root,
+                        &source,
+                        corallum_core::tree::DEFAULT_MAX_IMAGE_BYTES,
+                    )
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.image_diff_seq != seq {
+                    return;
+                }
+                this.image_diff_loading = false;
+                match result {
+                    Ok(pair) => {
+                        this.image_diff = Some(image_diff::ImageDiffState::from_pair(pair));
+                    }
+                    Err(err) => {
+                        this.image_diff_error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Record an undoable action on this repository's Undo stack when `task`
+    /// succeeds.
+    pub fn run_simple_op_with_undo<F>(
+        &mut self,
+        label: &str,
+        undo: Option<crate::repo_entity::UndoAction>,
+        cx: &mut Context<Self>,
+        task: F,
+    ) where
+        F: FnOnce(Arc<corallum_core::cli::CliRunner>, std::path::PathBuf) -> Result<(), String>
+            + Send
+            + 'static,
+    {
+        if self.busy_label.is_some() {
+            return;
+        }
+        self.set_busy(Some(&format!("{label} 中…")), cx);
+        self.notice = None;
+        let runner = AppState::runner(cx);
+        let root = self.repo.read(cx).root.clone();
+        let label_owned = label.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { task(runner, root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_label = None;
+                this.progress = None;
+                match result {
+                    Ok(()) => {
+                        if let Some(action) = undo {
+                            this.repo.update(cx, |repo, _| repo.push_undo(action));
+                        }
+                        this.notice = Some((format!("{label_owned} 成功"), false));
+                    }
+                    Err(err) => this.notice = Some((format!("{label_owned} 失败：{err}"), true)),
+                }
+                this.repo.update(cx, |repo, cx| {
+                    repo.refresh(RefreshScope::ALL, cx);
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pop and revert the most recent reversible Git operation recorded on the
+    /// active repository's Undo stack.
+    pub fn execute_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_label.is_some() {
+            return;
+        }
+        let Some(action) = self.repo.update(cx, |repo, _| repo.pop_undo()) else {
+            self.notice = Some(("没有可撤销的 Git 操作".to_string(), false));
+            cx.notify();
+            return;
+        };
+        let label = action.label().to_string();
+        match action {
+            crate::repo_entity::UndoAction::RestoreHead {
+                prev_oid,
+                hard,
+                label: act_label,
+            } => {
+                if hard {
+                    let entity = cx.entity();
+                    let short = prev_oid[..prev_oid.len().min(7)].to_string();
+                    dialogs::confirm_dialog(
+                        window,
+                        cx,
+                        format!("撤销：{act_label}"),
+                        format!(
+                            "将使用 git reset --mixed 恢复 HEAD 至 {short}（保留工作区未提交文件），确定继续吗？"
+                        ),
+                        "确定撤销",
+                        false,
+                        move |_, _, cx| {
+                            let oid = prev_oid.clone();
+                            let lbl = act_label.clone();
+                            entity.update(cx, |this, cx| {
+                                this.run_simple_op(
+                                    &format!("撤销 {lbl}"),
+                                    cx,
+                                    move |runner, root| {
+                                        corallum_core::advanced_ops::reset(
+                                            &runner,
+                                            &root,
+                                            &oid,
+                                            corallum_core::advanced_ops::ResetMode::Mixed,
+                                        )
+                                        .map_err(|e| e.to_string())
+                                    },
+                                );
+                            });
+                        },
+                    );
+                } else {
+                    self.run_simple_op(&format!("撤销 {label}"), cx, move |runner, root| {
+                        corallum_core::advanced_ops::reset(
+                            &runner,
+                            &root,
+                            &prev_oid,
+                            corallum_core::advanced_ops::ResetMode::Soft,
+                        )
+                        .map_err(|e| e.to_string())
+                    });
+                }
+            }
+            crate::repo_entity::UndoAction::CheckoutBack { prev_ref, .. } => {
+                self.run_simple_op(&format!("撤销 {label}"), cx, move |runner, root| {
+                    ops::checkout_branch(&runner, &root, &prev_ref).map_err(|e| e.to_string())
+                });
+            }
+            crate::repo_entity::UndoAction::UnstagePaths { paths, .. } => {
+                let unborn = self.repo.read(cx).head_oid().is_none();
+                self.run_simple_op_scoped(
+                    &format!("撤销 {label}"),
+                    RefreshScope::STATUS,
+                    cx,
+                    move |runner, root| {
+                        ops::unstage_files(&runner, &root, &paths, unborn)
+                            .map_err(|e| e.to_string())
+                    },
+                );
+            }
+            crate::repo_entity::UndoAction::StagePaths { paths, .. } => {
+                self.run_simple_op_scoped(
+                    &format!("撤销 {label}"),
+                    RefreshScope::STATUS,
+                    cx,
+                    move |runner, root| {
+                        ops::stage_files(&runner, &root, &paths).map_err(|e| e.to_string())
+                    },
+                );
+            }
+            crate::repo_entity::UndoAction::RecreateBranch { name, oid, .. } => {
+                self.run_simple_op(&format!("撤销 {label}"), cx, move |runner, root| {
+                    ops::create_branch(&runner, &root, &name, Some(&oid)).map_err(|e| e.to_string())
+                });
+            }
+            crate::repo_entity::UndoAction::PopStash { .. } => {
+                self.run_simple_op(&format!("撤销 {label}"), cx, move |runner, root| {
+                    ops::stash_pop(&runner, &root, 0).map_err(|e| e.to_string())
+                });
+            }
+        }
+    }
+
     pub fn run_simple_op<F>(&mut self, label: &str, cx: &mut Context<Self>, task: F)
     where
         F: FnOnce(Arc<corallum_core::cli::CliRunner>, std::path::PathBuf) -> Result<(), String>

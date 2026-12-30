@@ -47,14 +47,14 @@ fn lane_metrics(cols: usize) -> (f32, f32) {
 
 fn lane_palette() -> [Hsla; 8] {
     [
-        hsla(0.58, 0.78, 0.62, 1.0), // blue
-        hsla(0.40, 0.72, 0.47, 1.0), // green
-        hsla(0.08, 0.82, 0.55, 1.0), // orange
-        hsla(0.76, 0.52, 0.61, 1.0), // purple
-        hsla(0.00, 0.75, 0.60, 1.0), // red
-        hsla(0.48, 0.74, 0.42, 1.0), // teal
-        hsla(0.13, 0.82, 0.52, 1.0), // yellow
-        hsla(0.92, 0.64, 0.60, 1.0), // pink
+        hsla(0.015, 0.75, 0.53, 1.0), // Swiss Coral (#E03E2D)
+        hsla(0.60, 0.72, 0.44, 1.0),  // Cobalt (#1E4EC2)
+        hsla(0.42, 0.70, 0.30, 1.0),  // Deep Emerald (#17824D)
+        hsla(0.08, 0.85, 0.42, 1.0),  // Architectural Ochre (#C76810)
+        hsla(0.75, 0.48, 0.45, 1.0),  // Plum (#6C3CAA)
+        hsla(0.50, 0.65, 0.32, 1.0),  // Teal (#1D877E)
+        hsla(0.60, 0.14, 0.42, 1.0),  // Slate Graphite (#5C667A)
+        hsla(0.95, 0.62, 0.46, 1.0),  // Crimson Rose (#BE2D59)
     ]
 }
 
@@ -95,11 +95,13 @@ impl RepoView {
                             .h(px(ROW_HEIGHT))
                             .px_3()
                             .gap_2()
-                            .rounded_md()
+                            .rounded_none()
+                            .border_b_1()
+                            .border_color(border.opacity(0.45))
                             .bg(if is_sel {
-                                primary.opacity(0.16)
+                                primary.opacity(0.09)
                             } else {
-                                muted.opacity(0.18)
+                                Hsla::transparent_black()
                             })
                             .items_center()
                             .cursor_pointer()
@@ -186,10 +188,14 @@ impl RepoView {
                 repo.graph_filter.is_default_current_branch(),
             )
         };
+        let lang = crate::app_state::AppState::language(cx);
         let scope_bar = {
             let label = match &filter_summary {
                 Some(summary) => summary.clone(),
-                None => format!("当前分支: {head_label}"),
+                None => format!(
+                    "{}: {head_label}",
+                    crate::i18n::t(lang, "graph.current_branch")
+                ),
             };
             h_flex()
                 .w_full()
@@ -216,7 +222,7 @@ impl RepoView {
                         Button::new(format!("graph-reset-filter:{}", self.id))
                             .ghost()
                             .compact()
-                            .label("重置为当前分支")
+                            .label(crate::i18n::t(lang, "graph.reset_current"))
                             .tooltip("将提交图筛选恢复为仅显示当前分支（HEAD）的历史")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.repo.update(cx, |repo, cx| {
@@ -230,7 +236,7 @@ impl RepoView {
                         Button::new(format!("graph-show-all:{}", self.id))
                             .ghost()
                             .compact()
-                            .label("显示全部分支")
+                            .label(crate::i18n::t(lang, "graph.show_all"))
                             .tooltip("切换提交图显示全部本地分支、远端分支与标签的历史")
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.repo.update(cx, |repo, cx| {
@@ -477,8 +483,10 @@ impl RepoView {
                     .gap_2()
                     .items_center()
                     .cursor_pointer()
-                    .bg(muted.opacity(0.35))
-                    .hover(|style| style.bg(muted.opacity(0.7)))
+                    .bg(muted.opacity(0.55))
+                    .border_b_1()
+                    .border_color(border)
+                    .hover(|style| style.bg(muted))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.center_mode = CenterMode::Changes;
                         cx.notify();
@@ -489,18 +497,27 @@ impl RepoView {
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
-                            .child(div().size(px(8.)).rounded_full().bg(primary)),
+                            .child(div().size(px(7.)).rounded_none().bg(primary)),
                     )
                     .child(widgets::chip("工作区", primary, primary_fg))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(format!(
-                        "未提交的更改：已暂存 {staged} · 未暂存 {unstaged} · 未追踪 {untracked}"
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!(
+                                "未提交的更改：已暂存 {staged} · 未暂存 {unstaged} · 未追踪 {untracked}"
+                            )),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(muted_fg)
-                            .child("点击查看变更 →"),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(primary)
+                            .child("查看变更 →"),
                     );
                 out.push(row.into_any_element());
                 continue;
@@ -521,6 +538,7 @@ impl RepoView {
                     "commit-row:{:?}:{}",
                     self.id, commit.id
                 )))
+                .relative()
                 .w_full()
                 .h(px(ROW_HEIGHT))
                 .pl_2()
@@ -528,8 +546,10 @@ impl RepoView {
                 .gap_2()
                 .items_center()
                 .overflow_hidden()
+                .border_b_1()
+                .border_color(border.opacity(0.45))
                 .cursor_pointer()
-                .hover(|style| style.bg(muted.opacity(0.5)))
+                .hover(|style| style.bg(muted.opacity(0.55)))
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.select_commit(oid.clone(), cx);
                     cx.notify();
@@ -548,7 +568,15 @@ impl RepoView {
                     }),
                 );
             if selected {
-                row = row.bg(primary.opacity(0.12));
+                row = row.bg(primary.opacity(0.09)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.))
+                        .bg(primary),
+                );
             }
             row = row
                 .child(render_lane_canvas(
@@ -567,12 +595,21 @@ impl RepoView {
                         .flex_shrink_0()
                         .font_family(mono.clone())
                         .text_xs()
-                        .text_color(primary)
+                        .font_weight(if selected || is_head {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected || is_head {
+                            primary
+                        } else {
+                            muted_fg
+                        })
                         .child(commit.short_id.clone()),
                 );
             for badge in badges.iter().take(2) {
                 row = row.child(render_badge(
-                    badge, primary, primary_fg, muted, muted_fg, success, warning,
+                    badge, primary, primary_fg, border, muted_fg, success, warning,
                 ));
             }
             if badges.len() > 2 {
@@ -617,32 +654,55 @@ fn render_badge(
     badge: &RefBadge,
     primary: Hsla,
     primary_fg: Hsla,
-    muted: Hsla,
+    border: Hsla,
     muted_fg: Hsla,
     success: Hsla,
     warning: Hsla,
 ) -> AnyElement {
-    let (label, bg, fg) = match badge.kind {
-        RefBadgeKind::Head => ("HEAD".to_string(), primary, primary_fg),
+    let (label, bg, fg, bdr) = match badge.kind {
+        RefBadgeKind::Head => ("HEAD".to_string(), primary, primary_fg, primary),
         RefBadgeKind::LocalBranch => {
             if badge.is_head {
-                (format!("HEAD → {}", badge.name), primary, primary_fg)
+                (
+                    format!("HEAD → {}", badge.name),
+                    primary,
+                    primary_fg,
+                    primary,
+                )
             } else {
-                (badge.name.clone(), success.opacity(0.22), success)
+                (
+                    badge.name.clone(),
+                    Hsla::transparent_black(),
+                    success,
+                    success,
+                )
             }
         }
-        RefBadgeKind::RemoteBranch => (badge.name.clone(), muted, muted_fg),
-        RefBadgeKind::Tag => (badge.name.clone(), warning.opacity(0.22), warning),
+        RefBadgeKind::RemoteBranch => (
+            badge.name.clone(),
+            Hsla::transparent_black(),
+            muted_fg,
+            border,
+        ),
+        RefBadgeKind::Tag => (
+            badge.name.clone(),
+            Hsla::transparent_black(),
+            warning,
+            warning,
+        ),
     };
     div()
         .flex_shrink_0()
-        .px_2()
-        .py_1()
-        .rounded_md()
+        .px_1p5()
+        .py_0p5()
+        .rounded_none()
+        .border_1()
+        .border_color(bdr)
         .bg(bg)
         .text_color(fg)
         .text_xs()
-        .max_w(px(120.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .max_w(px(136.))
         .truncate()
         .child(label)
         .into_any_element()

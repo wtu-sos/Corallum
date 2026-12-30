@@ -1,0 +1,13 @@
+id = "commit-template"
+name = "Commit Message 模板生成器"
+version = "0.1.0"
+description = "基于声明式 UI 的 Conventional Commits 提交信息模板生成器，支持实时预览、复制与一键回填提交框。"
+runtime = "process"
+entry = "run.cmd"
+permissions = ["read_repo", "notify_ui"]
+
+[[commands]]
+id = "open"
+title = "打开 Commit Message 模板生成器"
+category = "Plugins"
+when_clause = "repo_open"

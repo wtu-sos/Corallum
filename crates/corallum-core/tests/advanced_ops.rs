@@ -202,3 +202,37 @@ fn external_merge_tool_handles_uu_and_aa_missing_base_conflicts() {
             .is_empty()
     );
 }
+
+#[test]
+fn commit_fixup_and_autosquash_folds_into_target_commit() {
+    let repo = TestRepo::init();
+    repo.commit_file("base.txt", "base\n", "base");
+    let target = repo.commit_file("feat.txt", "v1\n", "feat: add feature");
+    repo.commit_file("other.txt", "other\n", "chore: unrelated");
+
+    // Stage a fixup edit targeting `target`.
+    repo.write_file("feat.txt", "v2\n");
+    let r = runner();
+    corallum_core::ops::stage_files(&r, repo.path(), &["feat.txt".to_string()]).expect("stage");
+    let fixup_oid =
+        corallum_core::ops::commit_fixup(&r, repo.path(), &target, false).expect("fixup");
+    assert_ne!(fixup_oid, target);
+
+    let git_dir = repo.path().join(".git");
+    let outcome =
+        corallum_core::advanced_ops::rebase_autosquash(&r, repo.path(), &git_dir, &target)
+            .expect("autosquash");
+    assert!(outcome.completed, "expected clean autosquash rebase");
+
+    // Confirm the fixup! commit was folded into the target commit.
+    let log = repo.git_ok(&["log", "--pretty=%s"]);
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        subjects,
+        vec!["chore: unrelated", "feat: add feature", "base"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("feat.txt")).unwrap(),
+        "v2\n"
+    );
+}

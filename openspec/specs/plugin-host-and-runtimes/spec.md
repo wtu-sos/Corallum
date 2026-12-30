@@ -9,6 +9,7 @@ TBD - created by archiving change m4-plugins-and-distribution. Update Purpose af
 2. Maintain a typed `EventBus` broadcasting `PluginEvent::{RepoOpened, CommitCreated, BranchCheckedOut, RefsChanged, OperationFailed}` to subscribed `Active` plugins.
 3. Enforce declared `PluginPermission` (`ReadRepo`, `RunGitRead`, `NotifyUi`, `WriteRepo`) before granting host capabilities, rejecting unauthorized requests with an explicit permission error.
 4. Skip corrupted `plugin.toml` manifests gracefully without failing host initialization.
+5. Support optional `action_id` and `inputs` fields on `PluginContext` (defaulting to `None` / empty map) and optional `ui` and `effects` fields on `PluginExecutionResult` (defaulting to `None` / empty list) so existing plugins remain fully compatible.
 
 #### Scenario: Discovering valid and invalid plugin manifests isolates corrupted files
 - **WHEN** `<plugins_dir>` contains one valid `plugin.toml` and one malformed `plugin.toml`
@@ -17,6 +18,10 @@ TBD - created by archiving change m4-plugins-and-distribution. Update Purpose af
 #### Scenario: Permission enforcement blocks undeclared host calls
 - **WHEN** a plugin declares only `ReadRepo` and requests a `WriteRepo` host operation
 - **THEN** `PluginHost` SHALL reject the call with a permission-denied error without mutating the repository
+
+#### Scenario: Legacy plugin payloads without UI fields remain valid
+- **WHEN** a plugin receives a `PluginContext` without `action_id`/`inputs` or returns a `PluginExecutionResult` containing only `notify`, `output`, and `logs`
+- **THEN** `corallum-plugin` SHALL deserialize and execute it with `ui = None` and `effects = []`
 
 ### Requirement: JSON-RPC 2.0 stdio external process plugin runtime with timeout and crash isolation
 `corallum-plugin` SHALL execute `runtime = "process"` plugins by spawning `<plugin_dir>/<entry>` (with `CREATE_NO_WINDOW` on Windows) and exchanging newline-delimited JSON-RPC 2.0 messages over stdin/stdout (`initialize`, `execute_command`, `on_event`, `shutdown`). Every invocation SHALL enforce a configurable timeout (default 10s), terminating hung child processes cleanly. If a plugin process crashes, returns malformed JSON, or times out, `PluginHost` SHALL mark that plugin `Faulted` and return an error without crashing or blocking the host application.

@@ -8,6 +8,7 @@ mod command_log;
 mod command_palette;
 mod cross_search_view;
 mod dashboard;
+mod plugin_ui_dialog;
 mod repo_manager;
 mod settings_dialog;
 mod workspace_dialogs;
@@ -37,11 +38,21 @@ use crate::repo_view::RepoView;
 use crate::ui_kit;
 use crate::widgets;
 
+fn brand_icon() -> Arc<Image> {
+    static ICON: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let bytes = include_bytes!("../../../assets/icon-64.png");
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+    })
+    .clone()
+}
+
 actions!(
     corallum,
     [
         ToggleCommandPalette,
         DismissOverlay,
+        UndoLastAction,
         PaletteNext,
         PalettePrev,
         PaletteConfirm,
@@ -281,13 +292,19 @@ impl MainShell {
         });
         shell._activation_sub = Some(activation_sub);
 
-        if is_primary && let Some(mode) = AppState::get(cx).recent.state().theme_mode.as_deref() {
-            let theme_mode = if mode == "dark" {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
-            Theme::change(theme_mode, None, cx);
+        if is_primary {
+            let swiss_coral = AppState::get(cx).config.config().theme_preset
+                == corallum_workspace::ThemePreset::SwissCoral;
+            if let Some(mode) = AppState::get(cx).recent.state().theme_mode.as_deref() {
+                let theme_mode = if mode == "dark" {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                Theme::change(theme_mode, None, cx);
+                ui_kit::configure_fonts(cx);
+            }
+            ui_kit::apply_theme_preset(cx, swiss_coral);
         }
 
         if let Some(path) = initial_repo {
@@ -320,8 +337,63 @@ impl MainShell {
         shell.reconcile_watchers_and_poller(cx);
         if is_primary {
             shell.check_for_updates(false, cx);
+            shell.dispatch_app_started_plugins(window, cx);
         }
         shell
+    }
+
+    /// Dispatch `PluginEventKind::AppStarted` to subscribed active plugins
+    /// off the UI thread (used by theme/style rotation plugins).
+    fn dispatch_app_started_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plugin_host = AppState::plugin_host(cx);
+        let prepared_list = plugin_host
+            .try_lock()
+            .map(|h| h.prepare_event_subscribers(corallum_plugin::PluginEventKind::AppStarted))
+            .unwrap_or_default();
+        if prepared_list.is_empty() {
+            return;
+        }
+        let platform = AppState::platform(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    let ctx = corallum_plugin::PluginContext {
+                        event: Some(corallum_plugin::PluginEventKind::AppStarted),
+                        ..Default::default()
+                    };
+                    let mut out = Vec::new();
+                    for prepared in prepared_list {
+                        let can_notify =
+                            super::main_shell::plugin_ui_dialog::can_notify_ui(&prepared);
+                        let pid = prepared.plugin_id.clone();
+                        match prepared.execute(&*platform, &ctx) {
+                            Ok(res) => out.push((can_notify, res)),
+                            Err(err) => {
+                                if let Ok(mut host) = plugin_host.lock() {
+                                    host.mark_faulted(&pid, err.to_string());
+                                }
+                            }
+                        }
+                    }
+                    out
+                })
+                .await;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                for (can_notify, res) in results {
+                    if !res.effects.is_empty() {
+                        shell.execute_plugin_effects(res.effects, can_notify, window, cx);
+                    }
+                    if let Some(msg) = res.notify
+                        && can_notify
+                    {
+                        shell.show_plugin_notice(msg, false, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Perform an asynchronous update check against `update_feed_url`.
@@ -739,7 +811,6 @@ impl MainShell {
 
     fn render_header(&mut self, dark: bool, border: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let lang = AppState::language(cx);
-        let muted = cx.theme().muted;
 
         let (ws_label, panel_visible) = {
             let state = AppState::get(cx);
@@ -756,139 +827,206 @@ impl MainShell {
             if active { btn.outline() } else { btn.ghost() }
         };
 
-        h_flex()
+        let primary = cx.theme().primary;
+        let bg = cx.theme().background;
+        let fg = cx.theme().foreground;
+
+        v_flex()
             .w_full()
-            .px_3()
-            .py_1p5()
-            .gap_1()
-            .items_center()
-            .border_b_1()
-            .border_color(border)
-            .bg(muted.opacity(0.18))
+            .child(div().w_full().h(px(2.)).bg(primary))
             .child(
-                div()
-                    .pr_2()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .child("Corallum"),
-            )
-            .child(
-                Button::new("header-ws-switcher")
-                    .outline()
-                    .compact()
-                    .label(format!("{ws_label} ▾"))
-                    .tooltip("切换、新建、导入或删除命名工作区")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_workspace_switcher_dialog(window, cx);
-                    })),
-            )
-            .child(widgets::toolbar_divider(border))
-            .child(
-                nav_btn("header-repo-panel", "仓库", panel_visible)
-                    .tooltip("显示或隐藏左侧工作区仓库列表面板")
-                    .on_click(cx.listener(|_this, _, _window, cx| {
-                        let state = cx.global_mut::<AppState>();
-                        state.repositories_panel_visible = !state.repositories_panel_visible;
-                        AppState::persist(cx);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                nav_btn("header-dashboard", "仪表盘", self.dashboard_open)
-                    .tooltip("查看工作区全部仓库健康状态并执行批量 Fetch / Pull")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.dashboard_open = true;
-                        this.cross_search_open = false;
-                        this.manager_open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                nav_btn("header-cross-search", "搜索", self.cross_search_open)
-                    .tooltip("在当前工作区所有仓库中并行搜索代码或提交信息")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.cross_search_open = true;
-                        this.dashboard_open = false;
-                        this.manager_open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                nav_btn("header-manager", "管理", self.manager_open)
-                    .tooltip("打开仓库管理页：打开、初始化、克隆或管理最近仓库")
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.dashboard_open = false;
-                        this.cross_search_open = false;
-                        this.show_manager(cx);
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("header-palette")
-                    .outline()
-                    .compact()
-                    .label("Ctrl+P")
-                    .tooltip(i18n::t(lang, "header.palette"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_command_palette(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("toggle-theme")
-                    .ghost()
-                    .compact()
-                    .label(if dark { "浅色" } else { "深色" })
-                    .tooltip(if dark {
-                        i18n::t(lang, "header.theme_to_light")
-                    } else {
-                        i18n::t(lang, "header.theme_to_dark")
-                    })
-                    .on_click(cx.listener(|_this, _, _window, cx| {
-                        ui_kit::toggle_theme(cx);
-                        let mode = if ui_kit::is_dark(cx) {
-                            Some("dark".to_string())
-                        } else {
-                            Some("light".to_string())
-                        };
-                        {
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_1()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .child(
+                        h_flex()
+                            .pr_2p5()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                img(brand_icon())
+                                    .size(px(20.))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_color(fg)
+                                    .child("CORALLUM"),
+                            ),
+                    )
+                    .child(
+                        Button::new("header-ws-switcher")
+                            .outline()
+                            .compact()
+                            .label(format!("{ws_label} ▾"))
+                            .tooltip("切换、新建、导入或删除命名工作区")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_workspace_switcher_dialog(window, cx);
+                            })),
+                    )
+                    .child(widgets::toolbar_divider(border))
+                    .child(
+                        nav_btn(
+                            "header-repo-panel",
+                            i18n::t(lang, "header.repositories"),
+                            panel_visible,
+                        )
+                        .tooltip("显示或隐藏左侧工作区仓库列表面板")
+                        .on_click(cx.listener(|_this, _, _window, cx| {
                             let state = cx.global_mut::<AppState>();
-                            state.recent.set_theme_mode(mode);
-                            let _ = state.recent.save();
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("header-settings")
-                    .ghost()
-                    .compact()
-                    .label("设置")
-                    .tooltip(i18n::t(lang, "header.settings"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings_dialog(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("new-window")
-                    .ghost()
-                    .compact()
-                    .label("新窗口")
-                    .tooltip("打开一个新的独立 Corallum 窗口（共享底层仓库实体）")
-                    .on_click(|_, _window, cx| {
-                        open_secondary_window(cx);
-                    }),
+                            state.repositories_panel_visible = !state.repositories_panel_visible;
+                            AppState::persist(cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_btn(
+                            "header-dashboard",
+                            i18n::t(lang, "header.dashboard"),
+                            self.dashboard_open,
+                        )
+                        .tooltip("查看工作区全部仓库健康状态并执行批量 Fetch / Pull")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.dashboard_open = true;
+                            this.cross_search_open = false;
+                            this.manager_open = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_btn(
+                            "header-cross-search",
+                            i18n::t(lang, "header.cross_search"),
+                            self.cross_search_open,
+                        )
+                        .tooltip("在当前工作区所有仓库中并行搜索代码或提交信息")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.cross_search_open = true;
+                            this.dashboard_open = false;
+                            this.manager_open = false;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        nav_btn(
+                            "header-manager",
+                            i18n::t(lang, "header.manager"),
+                            self.manager_open,
+                        )
+                        .tooltip("打开仓库管理页：打开、初始化、克隆或管理最近仓库")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.dashboard_open = false;
+                            this.cross_search_open = false;
+                            this.show_manager(cx);
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .when_some(
+                        AppState::plugin_host(cx)
+                            .try_lock()
+                            .ok()
+                            .map(|h| h.command_registry().list().to_vec())
+                            .filter(|list| !list.is_empty()),
+                        |row, cmds| {
+                            row.child(
+                                Button::new("header-plugins")
+                                    .ghost()
+                                    .compact()
+                                    .label(format!(
+                                        "{} ({})",
+                                        i18n::t(lang, "header.plugins"),
+                                        cmds.len()
+                                    ))
+                                    .tooltip("打开已安装的插件命令")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if cmds.len() == 1 {
+                                            let cmd = &cmds[0];
+                                            this.run_plugin_command(
+                                                cmd.plugin_id.clone(),
+                                                cmd.command_id.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.toggle_command_palette(window, cx);
+                                        }
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("toggle-theme")
+                            .ghost()
+                            .compact()
+                            .label(if dark {
+                                i18n::t(lang, "header.theme_light")
+                            } else {
+                                i18n::t(lang, "header.theme_dark")
+                            })
+                            .tooltip(if dark {
+                                i18n::t(lang, "header.theme_to_light")
+                            } else {
+                                i18n::t(lang, "header.theme_to_dark")
+                            })
+                            .on_click(cx.listener(|_this, _, _window, cx| {
+                                ui_kit::toggle_theme(cx);
+                                let mode = if ui_kit::is_dark(cx) {
+                                    Some("dark".to_string())
+                                } else {
+                                    Some("light".to_string())
+                                };
+                                {
+                                    let state = cx.global_mut::<AppState>();
+                                    state.recent.set_theme_mode(mode);
+                                    let _ = state.recent.save();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("header-settings")
+                            .ghost()
+                            .compact()
+                            .label(i18n::t(lang, "header.settings"))
+                            .tooltip(i18n::t(lang, "header.settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_dialog(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("new-window")
+                            .ghost()
+                            .compact()
+                            .label(i18n::t(lang, "header.new_window"))
+                            .tooltip("打开一个新的独立 Corallum 窗口（共享底层仓库实体）")
+                            .on_click(|_, _window, cx| {
+                                open_secondary_window(cx);
+                            }),
+                    ),
             )
             .into_any_element()
     }
 
     fn render_tab_bar(&self, border: Hsla, muted_fg: Hsla, cx: &mut Context<Self>) -> AnyElement {
         let primary = cx.theme().primary;
+        let bg = cx.theme().background;
         let fg = cx.theme().foreground;
+        let muted = cx.theme().muted;
         let mut bar = h_flex()
             .w_full()
+            .flex_shrink_0()
             .px_3()
-            .gap_1()
+            .gap_0()
             .items_center()
+            .bg(muted.opacity(0.6))
             .border_b_1()
             .border_color(border);
 
@@ -903,6 +1041,12 @@ impl MainShell {
                 .group(group_id.clone())
                 .items_center()
                 .gap_0p5()
+                .px_1()
+                .bg(if active {
+                    bg
+                } else {
+                    Hsla::transparent_black()
+                })
                 .border_b_2()
                 .border_color(if active {
                     primary
@@ -1006,6 +1150,8 @@ impl Render for MainShell {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .h_full()
+                .overflow_hidden()
                 .child(self.render_manager(window, cx))
                 .into_any_element()
         } else if let Some(tab) = self.active_tab.and_then(|idx| self.tabs.get(idx)) {
@@ -1020,7 +1166,13 @@ impl Render for MainShell {
             div().flex_1().into_any_element()
         };
 
-        let mut body = h_flex().w_full().flex_1().min_h_0().min_w_0();
+        let mut body = h_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .items_stretch()
+            .overflow_hidden();
         if panel_visible {
             body = body.child(self.render_workspace_panel(window, cx));
         }
@@ -1045,7 +1197,17 @@ impl Render for MainShell {
         let tab_bar = self.render_tab_bar(border, muted_fg, cx);
         let cmd_log = self.render_command_log(cx);
 
-        let mut shell_col = v_flex().size_full().bg(bg).text_color(fg).child(header);
+        let bg_wallpaper = ui_kit::active_background_image(cx);
+        let shell_bg = if bg_wallpaper.is_some() {
+            bg.opacity(0.84)
+        } else {
+            bg
+        };
+        let mut shell_col = v_flex()
+            .size_full()
+            .bg(shell_bg)
+            .text_color(fg)
+            .child(header);
         if let Some(upd) = update_banner {
             let copy_url = upd.download_url.clone().unwrap_or_default();
             shell_col = shell_col.child(
@@ -1100,6 +1262,17 @@ impl Render for MainShell {
         attach_shell_actions(root, cx)
             .relative()
             .size_full()
+            .bg(bg)
+            .when_some(bg_wallpaper, |root, (path, opacity)| {
+                root.child(
+                    img(path)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(opacity),
+                )
+            })
             .child(shell_col)
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
     }
@@ -1122,6 +1295,12 @@ fn attach_shell_actions(root: Stateful<Div>, cx: &mut Context<MainShell>) -> Sta
     }))
     .on_action(cx.listener(|this, _: &DismissOverlay, _window, cx| {
         this.dismiss_command_palette(cx);
+    }))
+    .on_action(cx.listener(|this, _: &UndoLastAction, window, cx| {
+        if let Some(tab) = this.active_tab.and_then(|idx| this.tabs.get(idx)) {
+            let view = tab.view.clone();
+            view.update(cx, |v, cx| v.execute_undo(window, cx));
+        }
     }))
     .on_action(cx.listener(|this, _: &PaletteNext, _window, cx| {
         if this.palette_open {
@@ -1177,6 +1356,7 @@ fn register_key_bindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-p", ToggleCommandPalette, Some("CorallumShell")),
         KeyBinding::new("ctrl-shift-p", ToggleCommandPalette, Some("CorallumShell")),
+        KeyBinding::new("ctrl-z", UndoLastAction, Some("CorallumShell")),
         KeyBinding::new("escape", DismissOverlay, Some("CorallumShell")),
         KeyBinding::new("down", PaletteNext, Some("CorallumShell")),
         KeyBinding::new("up", PalettePrev, Some("CorallumShell")),
@@ -1203,7 +1383,7 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
     }
     let _boot_span = corallum_core::perf_log::PerfSpan::start("startup", "app_init_to_window");
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             let s1 = corallum_core::perf_log::PerfSpan::start("startup", "ui_kit::init");
             ui_kit::init(cx);

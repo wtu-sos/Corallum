@@ -5,7 +5,8 @@
 //! closures never clone full patch buffers, and renders only visible rows via
 //! `v_virtual_list`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use corallum_core::diff::{DiffLineKind, FileDiff};
+use corallum_core::merge3::intra_line_highlights;
 use corallum_core::patch;
 
 use super::{DiffSelection, RepoView};
@@ -31,6 +33,48 @@ const HUNK_ROW_REF_WIDTH: f32 = 900.;
 
 /// Flattened `(hunk_idx, line_idx)` index (`None` for a hunk header row).
 pub(super) type HunkRowIndex = Vec<(usize, Option<usize>)>;
+/// Precomputed word-level byte highlight ranges keyed by `(hunk_idx, line_idx)`.
+pub(super) type HunkWordHighlights = BTreeMap<(usize, usize), Vec<Range<usize>>>;
+
+/// Compute paired word-level inline diff highlight ranges for contiguous
+/// removed/added line runs inside each hunk of `file_diff`.
+pub(super) fn build_hunk_word_highlights(file_diff: &FileDiff) -> Arc<HunkWordHighlights> {
+    let mut out = BTreeMap::new();
+    for (hunk_idx, hunk) in file_diff.hunks.iter().enumerate() {
+        let lines = &hunk.lines;
+        let mut i = 0usize;
+        while i < lines.len() {
+            if lines[i].kind != DiffLineKind::Removed {
+                i += 1;
+                continue;
+            }
+            let rem_start = i;
+            while i < lines.len() && lines[i].kind == DiffLineKind::Removed {
+                i += 1;
+            }
+            let rem_end = i;
+            let add_start = i;
+            while i < lines.len() && lines[i].kind == DiffLineKind::Added {
+                i += 1;
+            }
+            let add_end = i;
+            let pairs = (rem_end - rem_start).min(add_end - add_start);
+            for offset in 0..pairs {
+                let rem_idx = rem_start + offset;
+                let add_idx = add_start + offset;
+                let (add_ranges, rem_ranges) =
+                    intra_line_highlights(&lines[rem_idx].content, &lines[add_idx].content);
+                if !rem_ranges.is_empty() {
+                    out.insert((hunk_idx, rem_idx), rem_ranges);
+                }
+                if !add_ranges.is_empty() {
+                    out.insert((hunk_idx, add_idx), add_ranges);
+                }
+            }
+        }
+    }
+    Arc::new(out)
+}
 
 /// Build the flattened `(hunk_idx, line_idx)` index and aligned row heights
 /// for virtualized rendering of `file_diff`.
@@ -429,13 +473,45 @@ impl RepoView {
                                 .text_color(if is_sel { primary_fg } else { muted_fg })
                                 .child(prefix),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(line.content.clone()),
-                        );
+                        .child(div().flex_1().min_w_0().truncate().child(
+                            if let Some(ranges) =
+                                self.hunk_word_highlights.get(&(hunk_idx, line_idx))
+                            {
+                                let word_bg = match line.kind {
+                                    DiffLineKind::Added => success.opacity(0.38),
+                                    DiffLineKind::Removed => danger.opacity(0.38),
+                                    _ => Hsla::transparent_black(),
+                                };
+                                let len = line.content.len();
+                                let styles: Vec<(Range<usize>, HighlightStyle)> = ranges
+                                    .iter()
+                                    .filter(|r| {
+                                        r.start < r.end
+                                            && r.end <= len
+                                            && line.content.is_char_boundary(r.start)
+                                            && line.content.is_char_boundary(r.end)
+                                    })
+                                    .map(|r| {
+                                        (
+                                            r.clone(),
+                                            HighlightStyle {
+                                                background_color: Some(word_bg),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    })
+                                    .collect();
+                                if styles.is_empty() {
+                                    line.content.clone().into_any_element()
+                                } else {
+                                    StyledText::new(line.content.clone())
+                                        .with_highlights(styles)
+                                        .into_any_element()
+                                }
+                            } else {
+                                line.content.clone().into_any_element()
+                            },
+                        ));
 
                     if selectable {
                         let fd = Arc::clone(&file_diff);
@@ -492,5 +568,72 @@ impl RepoView {
             entry.insert(line_idx);
             self.last_line_anchor = Some((hunk_idx, line_idx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_hunk_word_highlights;
+    use corallum_core::diff::{DiffHunk, DiffLine, DiffLineKind, FileDiff, LineEnding};
+    use std::path::PathBuf;
+
+    #[test]
+    fn word_highlights_pair_adjacent_removed_and_added_lines() {
+        let diff = FileDiff {
+            old_path: Some(PathBuf::from("demo.rs")),
+            new_path: Some(PathBuf::from("demo.rs")),
+            old_mode: None,
+            new_mode: None,
+            status: corallum_core::diff::FileDiffStatus::Modified,
+            is_binary: false,
+            is_truncated: false,
+            raw_patch: String::new(),
+            hunks: vec![DiffHunk {
+                header: "@@ -1,2 +1,2 @@".to_string(),
+                old_start: 1,
+                old_lines: 2,
+                new_start: 1,
+                new_lines: 2,
+                lines: vec![
+                    DiffLine {
+                        kind: DiffLineKind::Context,
+                        old_lineno: Some(1),
+                        new_lineno: Some(1),
+                        content: "fn main() {}".to_string(),
+                        line_ending: LineEnding::Lf,
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Removed,
+                        old_lineno: Some(2),
+                        new_lineno: None,
+                        content: "let greeting = \"hello\";".to_string(),
+                        line_ending: LineEnding::Lf,
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Added,
+                        old_lineno: None,
+                        new_lineno: Some(2),
+                        content: "let greeting = \"world\";".to_string(),
+                        line_ending: LineEnding::Lf,
+                    },
+                ],
+            }],
+        };
+
+        let hl = build_hunk_word_highlights(&diff);
+        let rem = hl.get(&(0, 1)).expect("removed line word highlight");
+        let add = hl.get(&(0, 2)).expect("added line word highlight");
+        let rem_text: String = rem
+            .iter()
+            .map(|r| &diff.hunks[0].lines[1].content[r.clone()])
+            .collect();
+        let add_text: String = add
+            .iter()
+            .map(|r| &diff.hunks[0].lines[2].content[r.clone()])
+            .collect();
+        assert!(rem_text.contains("hello"), "unexpected rem={rem_text:?}");
+        assert!(add_text.contains("world"), "unexpected add={add_text:?}");
+        assert!(!rem_text.contains("greeting"));
+        assert!(!add_text.contains("greeting"));
     }
 }

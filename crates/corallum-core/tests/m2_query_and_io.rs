@@ -191,3 +191,100 @@ fn submodule_listing_and_update() {
 
     submodule_update(&r, parent.path(), Some("deps/child"), true, true).expect("submodule update");
 }
+
+#[test]
+fn image_dimensions_and_image_diff_pair_cover_commit_staged_and_worktree() {
+    use corallum_core::tree::{
+        DEFAULT_MAX_IMAGE_BYTES, ImageDiffSource, image_dimensions_from_bytes, is_supported_image,
+        load_image_diff_pair,
+    };
+
+    assert!(is_supported_image("assets/logo.PNG"));
+    assert!(is_supported_image("icons/mark.svg"));
+    assert!(!is_supported_image("src/main.rs"));
+
+    // Minimal valid PNG header carrying dimensions (16x24).
+    let mut png_v1 = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    png_v1.extend_from_slice(&16u32.to_be_bytes());
+    png_v1.extend_from_slice(&24u32.to_be_bytes());
+    png_v1.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(image_dimensions_from_bytes(&png_v1), Some((16, 24)));
+
+    // Minimal GIF89a header carrying dimensions (32x10).
+    let gif_v2 = b"GIF89a\x20\x00\x0a\x00\x00\x00\x00".to_vec();
+    assert_eq!(image_dimensions_from_bytes(&gif_v2), Some((32, 10)));
+
+    let repo = TestRepo::init();
+    std::fs::write(repo.path().join("logo.png"), &png_v1).unwrap();
+    let c1 = repo.commit_all("add logo v1");
+
+    let mut png_v2 = png_v1.clone();
+    png_v2[16..20].copy_from_slice(&64u32.to_be_bytes());
+    png_v2[20..24].copy_from_slice(&48u32.to_be_bytes());
+    std::fs::write(repo.path().join("logo.png"), &png_v2).unwrap();
+    let c2 = repo.commit_all("resize logo v2");
+
+    let r = runner();
+    let gix = GixRepo::discover(repo.path()).expect("discover");
+
+    // Commit diff reads parent vs commit blobs.
+    let pair = load_image_diff_pair(
+        &r,
+        &gix,
+        repo.path(),
+        &ImageDiffSource::Commit {
+            commit_id: c2,
+            path: "logo.png".to_string(),
+        },
+        DEFAULT_MAX_IMAGE_BYTES,
+    )
+    .expect("commit image diff");
+    assert_eq!(
+        pair.before.as_ref().and_then(|v| v.dimensions),
+        Some((16, 24))
+    );
+    assert_eq!(
+        pair.after.as_ref().and_then(|v| v.dimensions),
+        Some((64, 48))
+    );
+
+    // First commit (no parent) reports after-only.
+    let root_pair = load_image_diff_pair(
+        &r,
+        &gix,
+        repo.path(),
+        &ImageDiffSource::Commit {
+            commit_id: c1,
+            path: "logo.png".to_string(),
+        },
+        DEFAULT_MAX_IMAGE_BYTES,
+    )
+    .expect("root image diff");
+    assert!(root_pair.before.is_none());
+    assert_eq!(
+        root_pair.after.as_ref().and_then(|v| v.dimensions),
+        Some((16, 24))
+    );
+
+    // Unstaged diff compares index vs working tree.
+    let mut png_v3 = png_v1.clone();
+    png_v3[16..20].copy_from_slice(&128u32.to_be_bytes());
+    png_v3[20..24].copy_from_slice(&96u32.to_be_bytes());
+    std::fs::write(repo.path().join("logo.png"), &png_v3).unwrap();
+    let wt_pair = load_image_diff_pair(
+        &r,
+        &gix,
+        repo.path(),
+        &ImageDiffSource::Unstaged("logo.png".to_string()),
+        DEFAULT_MAX_IMAGE_BYTES,
+    )
+    .expect("unstaged image diff");
+    assert_eq!(
+        wt_pair.before.as_ref().and_then(|v| v.dimensions),
+        Some((64, 48))
+    );
+    assert_eq!(
+        wt_pair.after.as_ref().and_then(|v| v.dimensions),
+        Some((128, 96))
+    );
+}

@@ -792,7 +792,7 @@ fn build_aligned_rows(
 
 /// Compute token-level intra-line diff byte ranges returning
 /// `(modified_ranges, base_ranges)`.
-fn intra_line_highlights(base: &str, modified: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+pub fn intra_line_highlights(base: &str, modified: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     if base == modified
         || base.chars().count() > MAX_INTRALINE_CHARS
         || modified.chars().count() > MAX_INTRALINE_CHARS

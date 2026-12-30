@@ -1,23 +1,39 @@
 //! Small reusable widgets shared across Corallum views.
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// Small rounded status chip.
+/// Razor-sharp Swiss status chip (0px corners, crisp compact typography).
 pub fn chip(label: impl Into<String>, bg: Hsla, fg: Hsla) -> AnyElement {
     div()
-        .px_2()
+        .px_1p5()
         .py_0p5()
-        .rounded_md()
+        .rounded_none()
         .bg(bg)
         .text_color(fg)
         .text_xs()
+        .font_weight(FontWeight::MEDIUM)
         .child(label.into())
         .into_any_element()
 }
 
-/// Calm, sleek underline tab item (avoids heavy solid pill clutter).
+/// Outlined Swiss hairline badge (transparent or subtle fill with 1px border).
+pub fn outline_chip(label: impl Into<String>, border: Hsla, fg: Hsla) -> AnyElement {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_none()
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.into())
+        .into_any_element()
+}
+
+/// Calm, razor-sharp underline tab item with a 2px signal accent rule.
 pub fn underline_tab(
     id: impl Into<ElementId>,
     label: impl Into<String>,
@@ -29,13 +45,13 @@ pub fn underline_tab(
     div()
         .id(id)
         .px_2p5()
-        .py_1p5()
+        .py_2()
         .cursor_pointer()
         .text_xs()
         .font_weight(if active {
-            FontWeight::SEMIBOLD
+            FontWeight::BOLD
         } else {
-            FontWeight::NORMAL
+            FontWeight::MEDIUM
         })
         .text_color(if active { fg } else { muted_fg })
         .border_b_2()
@@ -48,11 +64,11 @@ pub fn underline_tab(
         .child(label.into())
 }
 
-/// Section / panel title.
+/// Editorial Swiss section / panel title.
 pub fn section_title(title: impl Into<String>, fg: Hsla) -> AnyElement {
     div()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
         .text_color(fg)
         .child(title.into())
         .into_any_element()
@@ -113,25 +129,33 @@ pub fn error_line(text: impl Into<String>, danger: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// Render a horizontal row of small action buttons (label, id) with ghost style.
+/// Render a crisp 1px vertical structural hairline divider.
 pub fn toolbar_divider(border: Hsla) -> AnyElement {
     div()
         .w(px(1.))
-        .h(px(18.))
+        .h(px(14.))
         .bg(border)
-        .mx_1()
+        .mx_1p5()
         .into_any_element()
 }
 
-/// A compact key/value row used in the inspector.
+/// Small monochrome SVG icon sized for compact toolbar buttons.
+pub fn btn_icon(path: &'static str) -> Icon {
+    Icon::default().path(path).size(px(13.))
+}
+
+/// A structured Swiss ledger key/value row used in the inspector.
 pub fn info_row(label: &str, value: impl Into<String>, muted_fg: Hsla) -> AnyElement {
     h_flex()
-        .gap_2()
+        .gap_3()
         .items_start()
+        .py_0p5()
         .child(
             div()
                 .w(px(72.))
+                .flex_shrink_0()
                 .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted_fg)
                 .child(label.to_string()),
         )

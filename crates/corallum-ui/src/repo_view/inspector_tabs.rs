@@ -342,7 +342,7 @@ impl RepoView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_sm()
+                                .text_xs()
                                 .child(entry.summary),
                         )
                         .child(
@@ -653,7 +653,12 @@ impl RepoView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_xs()
+                            .font_weight(if is_dir {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .child(label_text),
                     )
                     .child(div().text_xs().text_color(muted_fg).child(size_text));

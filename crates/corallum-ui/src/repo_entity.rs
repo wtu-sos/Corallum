@@ -7,7 +7,7 @@
 //! demand from the process-wide LRU [`GixHandleCache`] so idle tabs can have
 //! their object caches reclaimed cleanly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +17,9 @@ use corallum_core::gix_repo::{
     CommitSummary, GixHandleCache, HeadInfo, RefBadgeMap, RefListing, RevwalkCursor, WalkScope,
 };
 use corallum_core::operation_state::{RepoOperationInfo, detect_operation_state};
-use corallum_core::ops::{RemoteInfo, StashEntry, list_stashes_fast};
+use corallum_core::ops::{
+    BranchTracking, RemoteInfo, StashEntry, list_branch_tracking, list_stashes_fast,
+};
 use corallum_core::perf_log::PerfSpan;
 use corallum_core::search::{CommitSearchFilter, search_commits};
 use corallum_core::status::{WorkingTreeStatus, status};
@@ -62,6 +64,7 @@ struct MetaOutcome {
     refs: Option<Result<RefListing, String>>,
     badges: Option<Result<RefBadgeMap, String>>,
     remotes: Option<Result<Vec<RemoteInfo>, String>>,
+    branch_tracking: Option<Result<HashMap<String, BranchTracking>, String>>,
     stashes: Option<Result<Vec<StashEntry>, String>>,
     submodules: Option<Result<Vec<SubmoduleInfo>, String>>,
 }
@@ -226,6 +229,49 @@ impl GraphBranchFilter {
     }
 }
 
+/// Maximum number of Undo entries retained per repository in memory.
+pub const MAX_UNDO_STACK: usize = 20;
+
+/// Reversible Git action recorded before a mutating operation succeeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoAction {
+    /// Restore `HEAD` to `prev_oid` using `git reset --soft` (or `--mixed` /
+    /// `--hard` only with explicit confirmation).
+    RestoreHead {
+        prev_oid: String,
+        hard: bool,
+        label: String,
+    },
+    /// Switch back to the branch or detached OID active before checkout.
+    CheckoutBack { prev_ref: String, label: String },
+    /// Unstage paths that were just staged.
+    UnstagePaths { paths: Vec<String>, label: String },
+    /// Re-stage paths that were just unstaged.
+    StagePaths { paths: Vec<String>, label: String },
+    /// Recreate a deleted local branch at its former target OID.
+    RecreateBranch {
+        name: String,
+        oid: String,
+        label: String,
+    },
+    /// Pop the most recent stash entry created by `stash push`.
+    PopStash { label: String },
+}
+
+impl UndoAction {
+    /// Short human-readable description shown in tooltips and notices.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::RestoreHead { label, .. }
+            | Self::CheckoutBack { label, .. }
+            | Self::UnstagePaths { label, .. }
+            | Self::StagePaths { label, .. }
+            | Self::RecreateBranch { label, .. }
+            | Self::PopStash { label } => label,
+        }
+    }
+}
+
 /// Cached repository state shared by every view displaying this repository.
 pub struct RepoEntity {
     /// Normalized repository root directory.
@@ -252,6 +298,8 @@ pub struct RepoEntity {
     pub submodules: Vec<SubmoduleInfo>,
     /// Configured remotes.
     pub remotes: Vec<RemoteInfo>,
+    /// Ahead / behind / gone tracking status for local branches.
+    pub branch_tracking: HashMap<String, BranchTracking>,
     /// Loaded commit summaries across pages.
     pub commits: Vec<CommitSummary>,
     /// Incremental graph layout aligned 1:1 with [`commits`](Self::commits).
@@ -293,6 +341,8 @@ pub struct RepoEntity {
     pub last_error: Option<String>,
     /// Whether the first refresh has completed at least once.
     pub loaded_once: bool,
+    /// In-memory per-repository Undo stack for recent reversible Git actions.
+    pub undo_stack: Vec<UndoAction>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -318,6 +368,7 @@ impl RepoEntity {
             stashes: Vec::new(),
             submodules: Vec::new(),
             remotes: Vec::new(),
+            branch_tracking: HashMap::new(),
             commits: Vec::new(),
             graph: corallum_core::graph::GraphLayoutEngine::new(),
             next_cursor: None,
@@ -337,6 +388,7 @@ impl RepoEntity {
             last_local_refresh: None,
             last_error: None,
             loaded_once: false,
+            undo_stack: Vec::new(),
             _subscriptions: Vec::new(),
         }
     }
@@ -352,6 +404,24 @@ impl RepoEntity {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.display().to_string())
+    }
+
+    /// Record a reversible action onto this repository's Undo stack.
+    pub fn push_undo(&mut self, action: UndoAction) {
+        if self.undo_stack.len() >= MAX_UNDO_STACK {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(action);
+    }
+
+    /// Peek at the most recent undoable action.
+    pub fn peek_undo(&self) -> Option<&UndoAction> {
+        self.undo_stack.last()
+    }
+
+    /// Pop and return the most recent undoable action.
+    pub fn pop_undo(&mut self) -> Option<UndoAction> {
+        self.undo_stack.pop()
     }
 
     /// Current `HEAD` commit OID, if resolvable.
@@ -419,6 +489,28 @@ impl RepoEntity {
         self.graph_filter
             .toggle_visible(ref_key, is_current, head_key.as_deref());
         self.reload_graph_for_filter(cx);
+    }
+
+    /// Ensure `ref_key` is included in the commit graph filter. Returns `true`
+    /// when the filter changed and a graph reload was triggered.
+    pub fn ensure_branch_visible(
+        &mut self,
+        ref_key: &str,
+        is_current: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.graph_filter.is_visible(ref_key, is_current) {
+            return false;
+        }
+        if self.graph_filter.only_branch.is_some() {
+            self.graph_filter.only_branch = None;
+        }
+        self.graph_filter.hidden_branches.remove(ref_key);
+        if !self.graph_filter.show_all_refs && !is_current {
+            self.graph_filter.extra_visible.insert(ref_key.to_string());
+        }
+        self.reload_graph_for_filter(cx);
+        true
     }
 
     /// Reset the commit graph to show only the current branch (`HEAD`).
@@ -729,6 +821,15 @@ impl RepoEntity {
                                 refs_changed = true;
                             }
                             Err(err) => errors.push(format!("remotes: {err}")),
+                        }
+                    }
+                    if let Some(result) = outcome.branch_tracking {
+                        match result {
+                            Ok(value) => {
+                                this.branch_tracking = value;
+                                refs_changed = true;
+                            }
+                            Err(err) => errors.push(format!("tracking: {err}")),
                         }
                     }
                     if let Some(result) = outcome.stashes {
@@ -1088,6 +1189,7 @@ fn compute_meta_refresh(
         refs: None,
         badges: None,
         remotes: None,
+        branch_tracking: None,
         stashes: None,
         submodules: None,
     };
@@ -1144,6 +1246,10 @@ fn compute_meta_refresh(
                 outcome.head = Some(Err(err.to_string()));
             }
         }
+        let _trk_span =
+            PerfSpan::start_threshold("refresh", format!("branch_tracking({repo_label})"), 5.0);
+        outcome.branch_tracking =
+            Some(list_branch_tracking(&runner, &root).map_err(|err| err.to_string()));
     }
     if scope.contains(RefreshScope::STASH) {
         let _s = PerfSpan::start_threshold("refresh", format!("list_stashes({repo_label})"), 2.0);

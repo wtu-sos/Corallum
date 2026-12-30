@@ -241,6 +241,8 @@ fn run_wasm_module(
                         notify: None,
                         output: Some(String::from_utf8_lossy(&buf).into_owned()),
                         logs: Vec::new(),
+                        ui: None,
+                        effects: Vec::new(),
                     },
                 };
                 if parsed.notify.is_some()

@@ -268,6 +268,8 @@ impl MainShell {
             }
         }
 
+        // Keep plugin commands ahead of truncation so installed plugins are
+        // always discoverable as soon as Ctrl+P opens.
         let mut scored: Vec<(i32, usize, PaletteItem)> = items
             .into_iter()
             .enumerate()
@@ -277,7 +279,13 @@ impl MainShell {
                 } else {
                     format!("{} {}", item.label, item.detail)
                 };
-                fuzzy_match(&query, &haystack).map(|score| (score, idx, item))
+                let bonus =
+                    if query.is_empty() && matches!(item.action, PaletteAction::RunPlugin { .. }) {
+                        100
+                    } else {
+                        0
+                    };
+                fuzzy_match(&query, &haystack).map(|score| (score + bonus, idx, item))
             })
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -380,7 +388,7 @@ impl MainShell {
                 plugin_id,
                 command_id,
             } => {
-                self.run_plugin_command(plugin_id, command_id, cx);
+                self.run_plugin_command(plugin_id, command_id, window, cx);
             }
         }
         cx.notify();
@@ -425,6 +433,7 @@ impl MainShell {
         &mut self,
         plugin_id: String,
         command_id: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (root, branch, selected_commit, selected_file) = self
@@ -454,9 +463,12 @@ impl MainShell {
             selected_commit,
             selected_file,
             event: None,
+            action_id: None,
+            inputs: std::collections::BTreeMap::new(),
         };
+        let ctx_for_ui = ctx.clone();
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let p_id = plugin_id.clone();
             let c_id = command_id.clone();
             let started = std::time::Instant::now();
@@ -470,18 +482,21 @@ impl MainShell {
                         .map_err(|_| "plugin host lock poisoned".to_string())?
                         .prepare_command(&p_id, &c_id)
                         .map_err(|err| err.to_string())?;
+                    let can_notify = super::plugin_ui_dialog::can_notify_ui(&prepared);
                     let outcome = prepared.execute(&*platform, &ctx);
                     if let Err(ref err) = outcome
                         && let Ok(mut host) = plugin_host.lock()
                     {
                         host.mark_faulted(&p_id, err.to_string());
                     }
-                    outcome.map_err(|err| err.to_string())
+                    outcome
+                        .map(|res| (can_notify, res))
+                        .map_err(|err| err.to_string())
                 })
                 .await;
             let duration_ms = started.elapsed().as_millis() as u64;
             let (exit_code, stdout, stderr, notice) = match &result {
-                Ok(res) => (
+                Ok((_, res)) => (
                     Some(0),
                     res.output.clone().unwrap_or_default(),
                     String::new(),
@@ -499,15 +514,36 @@ impl MainShell {
             runner.record_external(
                 format!("plugin:{plugin_id}"),
                 root,
-                vec![command_id],
+                vec![command_id.clone()],
                 corallum_core::cli::CommandMode::Read,
                 duration_ms,
                 exit_code,
                 &stdout,
                 &stderr,
             );
-            let _ = this.update(cx, |shell, cx| {
-                shell.manager_notice = notice;
+            let _ = this.update_in(cx, |shell, window, cx| {
+                match result {
+                    Ok((can_notify, res)) => {
+                        if let Some(msg) = res.notify
+                            && can_notify
+                        {
+                            shell.show_plugin_notice(msg, false, cx);
+                        } else if res.ui.is_none() {
+                            shell.manager_notice = notice;
+                        }
+                        if !res.effects.is_empty() {
+                            shell.execute_plugin_effects(res.effects, can_notify, window, cx);
+                        }
+                        if let Some(view) = res.ui {
+                            shell.open_plugin_ui_dialog(
+                                plugin_id, command_id, ctx_for_ui, can_notify, view, window, cx,
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        shell.manager_error = notice;
+                    }
+                }
                 cx.notify();
             });
         })

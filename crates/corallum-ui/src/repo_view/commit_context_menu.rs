@@ -250,6 +250,139 @@ impl RepoView {
                     })
                 },
             ))
+            .child(make_item("fixup", "创建 Fixup 提交 (fixup!)", false, cx, {
+                let oid = oid.clone();
+                let short = short.clone();
+                Box::new(move |this, _w, cx| {
+                    let sign = this.sign_commit;
+                    let undo = this.repo.read(cx).head_oid().map(|prev| {
+                        crate::repo_entity::UndoAction::RestoreHead {
+                            prev_oid: prev.to_string(),
+                            hard: false,
+                            label: format!("Fixup 提交 ({short})"),
+                        }
+                    });
+                    this.run_simple_op_with_undo(
+                        &format!("Fixup 提交 ({short})"),
+                        undo,
+                        cx,
+                        move |runner, root| {
+                            ops::commit_fixup(&runner, &root, &oid, sign)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        },
+                    );
+                })
+            }))
+            .child(make_item(
+                "fixup-autosquash",
+                "Fixup 并 Autosquash…",
+                false,
+                cx,
+                {
+                    let oid = oid.clone();
+                    let short = short.clone();
+                    Box::new(move |_this, window, cx| {
+                        let entity = cx.entity();
+                        dialogs::confirm_dialog(
+                            window,
+                            cx,
+                            format!("Fixup 并 Autosquash 到 {short}"),
+                            "将暂存区改动创建为 fixup! 提交，并立即执行非交互式 rebase -i --autosquash 合并进目标提交。仅建议用于尚未推送的本地提交。",
+                            "执行",
+                            false,
+                            move |_, _, cx| {
+                                let oid = oid.clone();
+                                let short = short.clone();
+                                entity.update(cx, |this, cx| {
+                                    let sign = this.sign_commit;
+                                    let git_dir = this.repo.read(cx).git_dir.clone();
+                                    let undo = this.repo.read(cx).head_oid().map(|prev| {
+                                        crate::repo_entity::UndoAction::RestoreHead {
+                                            prev_oid: prev.to_string(),
+                                            hard: true,
+                                            label: format!("Fixup 并 Autosquash ({short})"),
+                                        }
+                                    });
+                                    this.run_simple_op_with_undo(
+                                        &format!("Fixup 并 Autosquash ({short})"),
+                                        undo,
+                                        cx,
+                                        move |runner, root| {
+                                            ops::commit_fixup(&runner, &root, &oid, sign)
+                                                .map_err(|e| e.to_string())?;
+                                            let outcome = advanced_ops::rebase_autosquash(
+                                                &runner, &root, &git_dir, &oid,
+                                            )
+                                            .map_err(|e| e.to_string())?;
+                                            if !outcome.completed {
+                                                return Err(
+                                                    "Autosquash 遇到冲突，请在上方操作横幅中继续解决"
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Ok(())
+                                        },
+                                    );
+                                });
+                            },
+                        );
+                    })
+                },
+            ))
+            .child(make_item(
+                "autosquash",
+                "Autosquash 至此提交…",
+                false,
+                cx,
+                {
+                    let oid = oid.clone();
+                    let short = short.clone();
+                    Box::new(move |_this, window, cx| {
+                        let entity = cx.entity();
+                        dialogs::confirm_dialog(
+                            window,
+                            cx,
+                            format!("Autosquash 至 {short}"),
+                            "将执行非交互式 git rebase -i --autosquash --autostash，自动折叠所有 fixup! / squash! 提交。仅建议用于尚未推送的本地提交。",
+                            "执行 Autosquash",
+                            false,
+                            move |_, _, cx| {
+                                let oid = oid.clone();
+                                let short = short.clone();
+                                entity.update(cx, |this, cx| {
+                                    let git_dir = this.repo.read(cx).git_dir.clone();
+                                    let undo = this.repo.read(cx).head_oid().map(|prev| {
+                                        crate::repo_entity::UndoAction::RestoreHead {
+                                            prev_oid: prev.to_string(),
+                                            hard: true,
+                                            label: format!("Autosquash ({short})"),
+                                        }
+                                    });
+                                    this.run_simple_op_with_undo(
+                                        &format!("Autosquash ({short})"),
+                                        undo,
+                                        cx,
+                                        move |runner, root| {
+                                            let outcome = advanced_ops::rebase_autosquash(
+                                                &runner, &root, &git_dir, &oid,
+                                            )
+                                            .map_err(|e| e.to_string())?;
+                                            if !outcome.completed {
+                                                return Err(
+                                                    "Autosquash 遇到冲突，请在上方操作横幅中继续解决"
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Ok(())
+                                        },
+                                    );
+                                });
+                            },
+                        );
+                    })
+                },
+            ))
             .child(make_item(
                 "bisect",
                 "Bisect 标记起点 (Good)",
@@ -269,8 +402,16 @@ impl RepoView {
             .child(divider())
             .child(make_item("reset-soft", "Reset Soft", false, cx, {
                 let oid = oid.clone();
+                let short = short.clone();
                 Box::new(move |this, _w, cx| {
-                    this.run_simple_op("Reset Soft", cx, move |runner, root| {
+                    let undo = this.repo.read(cx).head_oid().map(|prev| {
+                        crate::repo_entity::UndoAction::RestoreHead {
+                            prev_oid: prev.to_string(),
+                            hard: false,
+                            label: format!("Reset Soft ({short})"),
+                        }
+                    });
+                    this.run_simple_op_with_undo("Reset Soft", undo, cx, move |runner, root| {
                         advanced_ops::reset(&runner, &root, &oid, ResetMode::Soft)
                             .map_err(|e| e.to_string())
                     });
@@ -278,8 +419,16 @@ impl RepoView {
             }))
             .child(make_item("reset-mixed", "Reset Mixed", false, cx, {
                 let oid = oid.clone();
+                let short = short.clone();
                 Box::new(move |this, _w, cx| {
-                    this.run_simple_op("Reset Mixed", cx, move |runner, root| {
+                    let undo = this.repo.read(cx).head_oid().map(|prev| {
+                        crate::repo_entity::UndoAction::RestoreHead {
+                            prev_oid: prev.to_string(),
+                            hard: true,
+                            label: format!("Reset Mixed ({short})"),
+                        }
+                    });
+                    this.run_simple_op_with_undo("Reset Mixed", undo, cx, move |runner, root| {
                         advanced_ops::reset(&runner, &root, &oid, ResetMode::Mixed)
                             .map_err(|e| e.to_string())
                     });
@@ -299,11 +448,24 @@ impl RepoView {
                         true,
                         move |_, _, cx| {
                             let oid = oid.clone();
+                            let short = short.clone();
                             entity.update(cx, |this, cx| {
-                                this.run_simple_op("Reset Hard", cx, move |runner, root| {
-                                    advanced_ops::reset(&runner, &root, &oid, ResetMode::Hard)
-                                        .map_err(|e| e.to_string())
+                                let undo = this.repo.read(cx).head_oid().map(|prev| {
+                                    crate::repo_entity::UndoAction::RestoreHead {
+                                        prev_oid: prev.to_string(),
+                                        hard: true,
+                                        label: format!("Reset Hard ({short})"),
+                                    }
                                 });
+                                this.run_simple_op_with_undo(
+                                    "Reset Hard",
+                                    undo,
+                                    cx,
+                                    move |runner, root| {
+                                        advanced_ops::reset(&runner, &root, &oid, ResetMode::Hard)
+                                            .map_err(|e| e.to_string())
+                                    },
+                                );
                             });
                         },
                     );

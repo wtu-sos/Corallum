@@ -2,7 +2,9 @@
 //! Editor tool presets, custom scripts, Windows Explorer context menu, plugins,
 //! update channel, and pre-commit hooks (`config.toml`).
 
-use corallum_workspace::{AppLanguage, CustomScript, PreCommitHook, ToolSetting, UpdateChannel};
+use corallum_workspace::{
+    AppLanguage, CustomScript, PreCommitHook, ThemePreset, ToolSetting, UpdateChannel,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -93,12 +95,142 @@ impl MainShell {
                             ),
                     );
 
-                    // External Diff / Merge tools
-                    let diff_presets: Vec<_> = detected.iter().filter(|t| t.supports_diff).collect();
-                    let mut diff_row = h_flex().gap_1().flex_wrap();
+                    // Theme color preset section (Default neutral vs Swiss Coral + plugin theme)
+                    {
+                        let preset = cfg.theme_preset;
+                        let active_plugin_theme = crate::ui_kit::active_plugin_style_name(cx);
+                        let e_def = entity.clone();
+                        let e_sw = entity.clone();
+                        let e_rst = entity.clone();
+                        col = col.child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(i18n::t(lang, "settings.appearance")),
+                                        )
+                                        .when_some(active_plugin_theme.clone(), |row, name| {
+                                            row.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted_fg)
+                                                    .child(name),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .child(
+                                            if active_plugin_theme.is_none()
+                                                && preset == ThemePreset::Default
+                                            {
+                                                Button::new("set-preset-default").primary()
+                                            } else {
+                                                Button::new("set-preset-default").outline()
+                                            }
+                                            .compact()
+                                            .label(i18n::t(lang, "settings.preset_default"))
+                                            .tooltip("使用简洁中性的默认主题配色")
+                                            .on_click(move |_, window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().theme_preset =
+                                                    ThemePreset::Default;
+                                                let _ = state.config.save();
+                                                crate::ui_kit::apply_theme_preset(cx, false);
+                                                e_def.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            }),
+                                        )
+                                        .child(
+                                            if active_plugin_theme.is_none()
+                                                && preset == ThemePreset::SwissCoral
+                                            {
+                                                Button::new("set-preset-coral").primary()
+                                            } else {
+                                                Button::new("set-preset-coral").outline()
+                                            }
+                                            .compact()
+                                            .label(i18n::t(lang, "settings.preset_coral"))
+                                            .tooltip("启用 Swiss Coral 珊瑚红强调配色")
+                                            .on_click(move |_, window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().theme_preset =
+                                                    ThemePreset::SwissCoral;
+                                                let _ = state.config.save();
+                                                crate::ui_kit::apply_theme_preset(cx, true);
+                                                e_sw.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            }),
+                                        )
+                                        .when(active_plugin_theme.is_some(), |row| {
+                                            row.child(
+                                                Button::new("set-preset-reset-plugin")
+                                                    .ghost()
+                                                    .compact()
+                                                    .label(i18n::t(
+                                                        lang,
+                                                        "settings.clear_plugin_style",
+                                                    ))
+                                                    .tooltip("清除当前样式插件应用的配色与背景图")
+                                                    .on_click(move |_, window, cx| {
+                                                        let swiss =
+                                                            AppState::get(cx).config.config().theme_preset
+                                                                == ThemePreset::SwissCoral;
+                                                        crate::ui_kit::reset_plugin_theme(
+                                                            cx, swiss,
+                                                        );
+                                                        e_rst.update(cx, |_, cx| cx.notify());
+                                                        window.refresh();
+                                                    }),
+                                            )
+                                        }),
+                                ),
+                        );
+                    }
+
+                    // External Diff / Merge tools (Built-in/None + detected presets + Custom picker + Re-detect)
+                    let diff_setting = cfg.external_diff_tool.clone();
+                    let diff_is_none = diff_setting.preset_id == "none";
+                    let diff_is_custom =
+                        !diff_is_none && !diff_setting.program.trim().is_empty();
+                    let diff_presets: Vec<_> =
+                        detected.iter().filter(|t| t.supports_diff).collect();
+                    let mut diff_row = h_flex().gap_1().flex_wrap().items_center();
+                    {
+                        let e_none = entity.clone();
+                        diff_row = diff_row.child(
+                            if diff_is_none {
+                                Button::new("set-diff-none").primary()
+                            } else {
+                                Button::new("set-diff-none").outline()
+                            }
+                            .compact()
+                            .label(i18n::t(lang, "settings.tool_none"))
+                            .on_click(move |_, window, cx| {
+                                let state = cx.global_mut::<AppState>();
+                                state.config.config_mut().external_diff_tool = ToolSetting {
+                                    preset_id: "none".to_string(),
+                                    program: String::new(),
+                                    args: Vec::new(),
+                                };
+                                let _ = state.config.save();
+                                e_none.update(cx, |_, cx| cx.notify());
+                                window.refresh();
+                            }),
+                        );
+                    }
                     for tool in &diff_presets {
                         let id = tool.id.clone();
-                        let selected = cfg.external_diff_tool.preset_id == id;
+                        let selected =
+                            !diff_is_none && !diff_is_custom && diff_setting.preset_id == id;
                         let e_pick = entity.clone();
                         diff_row = diff_row.child(
                             if selected {
@@ -122,21 +254,104 @@ impl MainShell {
                             }),
                         );
                     }
-                    if diff_presets.is_empty() {
+                    {
+                        let e_cust = entity.clone();
+                        let init_prog = diff_setting.program.clone();
+                        let init_args = diff_setting.args.join(" ");
                         diff_row = diff_row.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child("未自动探测到外部 Diff 工具"),
+                            if diff_is_custom {
+                                Button::new("set-diff-custom").primary()
+                            } else {
+                                Button::new("set-diff-custom").outline()
+                            }
+                            .compact()
+                            .label(i18n::t(lang, "settings.tool_custom"))
+                            .tooltip("选择自定义外部 Diff 工具可执行文件")
+                            .on_click(move |_, window, cx| {
+                                let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some("选择外部 Diff 工具可执行文件".into()),
+                                });
+                                let e_inner = e_cust.clone();
+                                let prev_args = init_args.clone();
+                                let _prev_prog = init_prog.clone();
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        if let Ok(Ok(Some(paths))) = receiver.await
+                                            && let Some(path) = paths.into_iter().next()
+                                        {
+                                            let prog = path.display().to_string();
+                                            let _ = cx.update(|window, cx| {
+                                                let args = if prev_args.trim().is_empty() {
+                                                    vec!["$LOCAL".into(), "$REMOTE".into()]
+                                                } else {
+                                                    prev_args
+                                                        .split_whitespace()
+                                                        .map(str::to_string)
+                                                        .collect()
+                                                };
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().external_diff_tool =
+                                                    ToolSetting {
+                                                        preset_id: "custom".to_string(),
+                                                        program: prog,
+                                                        args,
+                                                    };
+                                                let _ = state.config.save();
+                                                e_inner.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                            }),
                         );
                     }
+                    let diff_custom_label = diff_is_custom.then(|| {
+                        let args = if diff_setting.args.is_empty() {
+                            "$LOCAL $REMOTE".to_string()
+                        } else {
+                            diff_setting.args.join(" ")
+                        };
+                        format!("{}  [{args}]", diff_setting.program)
+                    });
 
+                    let merge_setting = cfg.external_merge_tool.clone();
+                    let merge_is_none = merge_setting.preset_id == "none";
+                    let merge_is_custom =
+                        !merge_is_none && !merge_setting.program.trim().is_empty();
                     let merge_presets: Vec<_> =
                         detected.iter().filter(|t| t.supports_merge).collect();
-                    let mut merge_row = h_flex().gap_1().flex_wrap();
+                    let mut merge_row = h_flex().gap_1().flex_wrap().items_center();
+                    {
+                        let e_none = entity.clone();
+                        merge_row = merge_row.child(
+                            if merge_is_none {
+                                Button::new("set-merge-none").primary()
+                            } else {
+                                Button::new("set-merge-none").outline()
+                            }
+                            .compact()
+                            .label(i18n::t(lang, "settings.tool_none"))
+                            .on_click(move |_, window, cx| {
+                                let state = cx.global_mut::<AppState>();
+                                state.config.config_mut().external_merge_tool = ToolSetting {
+                                    preset_id: "none".to_string(),
+                                    program: String::new(),
+                                    args: Vec::new(),
+                                };
+                                let _ = state.config.save();
+                                e_none.update(cx, |_, cx| cx.notify());
+                                window.refresh();
+                            }),
+                        );
+                    }
                     for tool in &merge_presets {
                         let id = tool.id.clone();
-                        let selected = cfg.external_merge_tool.preset_id == id;
+                        let selected =
+                            !merge_is_none && !merge_is_custom && merge_setting.preset_id == id;
                         let e_pick = entity.clone();
                         merge_row = merge_row.child(
                             if selected {
@@ -160,26 +375,114 @@ impl MainShell {
                             }),
                         );
                     }
-                    if merge_presets.is_empty() {
+                    {
+                        let e_cust = entity.clone();
+                        let init_args = merge_setting.args.join(" ");
                         merge_row = merge_row.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child("未自动探测到外部 Merge 工具"),
+                            if merge_is_custom {
+                                Button::new("set-merge-custom").primary()
+                            } else {
+                                Button::new("set-merge-custom").outline()
+                            }
+                            .compact()
+                            .label(i18n::t(lang, "settings.tool_custom"))
+                            .tooltip("选择自定义外部三方 Merge 工具可执行文件")
+                            .on_click(move |_, window, cx| {
+                                let receiver = cx.prompt_for_paths(PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some("选择外部 Merge 工具可执行文件".into()),
+                                });
+                                let e_inner = e_cust.clone();
+                                let prev_args = init_args.clone();
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        if let Ok(Ok(Some(paths))) = receiver.await
+                                            && let Some(path) = paths.into_iter().next()
+                                        {
+                                            let prog = path.display().to_string();
+                                            let _ = cx.update(|window, cx| {
+                                                let args = if prev_args.trim().is_empty() {
+                                                    vec![
+                                                        "$LOCAL".into(),
+                                                        "$REMOTE".into(),
+                                                        "$BASE".into(),
+                                                        "$MERGED".into(),
+                                                    ]
+                                                } else {
+                                                    prev_args
+                                                        .split_whitespace()
+                                                        .map(str::to_string)
+                                                        .collect()
+                                                };
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().external_merge_tool =
+                                                    ToolSetting {
+                                                        preset_id: "custom".to_string(),
+                                                        program: prog,
+                                                        args,
+                                                    };
+                                                let _ = state.config.save();
+                                                e_inner.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                            }),
                         );
                     }
+                    let merge_custom_label = merge_is_custom.then(|| {
+                        let args = if merge_setting.args.is_empty() {
+                            "$LOCAL $REMOTE $BASE $MERGED".to_string()
+                        } else {
+                            merge_setting.args.join(" ")
+                        };
+                        format!("{}  [{args}]", merge_setting.program)
+                    });
 
+                    let e_redetect = entity.clone();
                     col = col
                         .child(
                             v_flex()
                                 .gap_1()
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(i18n::t(lang, "settings.diff_tool")),
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(i18n::t(lang, "settings.diff_tool")),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            Button::new("set-tools-redetect")
+                                                .ghost()
+                                                .compact()
+                                                .label(i18n::t(lang, "settings.tool_redetect"))
+                                                .on_click(move |_, window, cx| {
+                                                    let fresh = AppState::platform(cx)
+                                                        .detect_external_tools();
+                                                    cx.global_mut::<AppState>().detected_tools =
+                                                        fresh;
+                                                    e_redetect.update(cx, |_, cx| cx.notify());
+                                                    window.refresh();
+                                                }),
+                                        ),
                                 )
-                                .child(diff_row),
+                                .child(diff_row)
+                                .when_some(diff_custom_label, |v, txt| {
+                                    v.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .truncate()
+                                            .child(txt),
+                                    )
+                                }),
                         )
                         .child(
                             v_flex()
@@ -190,7 +493,16 @@ impl MainShell {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(i18n::t(lang, "settings.merge_tool")),
                                 )
-                                .child(merge_row),
+                                .child(merge_row)
+                                .when_some(merge_custom_label, |v, txt| {
+                                    v.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .truncate()
+                                            .child(txt),
+                                    )
+                                }),
                         );
 
                     // Custom scripts
@@ -344,7 +656,7 @@ impl MainShell {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Windows 资源管理器右键菜单"),
+                                        .child(i18n::t(lang, "settings.explorer")),
                                 )
                                 .child(
                                     h_flex()
@@ -354,12 +666,18 @@ impl MainShell {
                                             if installed {
                                                 Button::new("set-explorer-toggle")
                                                     .outline()
-                                                    .label("卸载右键菜单 (HKCU)")
+                                                    .label(i18n::t(
+                                                        lang,
+                                                        "settings.explorer_uninstall",
+                                                    ))
                                                     .tooltip("从当前用户注册表移除资源管理器右键菜单项")
                                             } else {
                                                 Button::new("set-explorer-toggle")
                                                     .primary()
-                                                    .label("安装右键菜单 (免提权 HKCU)")
+                                                    .label(i18n::t(
+                                                        lang,
+                                                        "settings.explorer_install",
+                                                    ))
                                                     .tooltip(
                                                         "免管理员权限安装 Windows 资源管理器右键菜单（在 Corallum 中打开）",
                                                     )
@@ -397,9 +715,9 @@ impl MainShell {
                                         )
                                         .child(div().text_xs().text_color(muted_fg).child(
                                             if installed {
-                                                "已安装：在文件夹空白处右键可一键打开 Corallum"
+                                                i18n::t(lang, "settings.explorer_installed")
                                             } else {
-                                                "未安装"
+                                                i18n::t(lang, "settings.explorer_not_installed")
                                             },
                                         )),
                                 ),
@@ -435,7 +753,7 @@ impl MainShell {
                                     Button::new("set-plugins-reload")
                                         .outline()
                                         .compact()
-                                        .label("重载插件")
+                                        .label(i18n::t(lang, "settings.plugins_reload"))
                                         .tooltip("重新扫描插件目录并加载 plugin.toml 清单")
                                         .on_click(move |_, window, cx| {
                                             let disabled = AppState::get(cx)
@@ -454,7 +772,7 @@ impl MainShell {
                                     Button::new("set-plugins-open-dir")
                                         .ghost()
                                         .compact()
-                                        .label("打开目录")
+                                        .label(i18n::t(lang, "settings.plugins_open_dir"))
                                         .tooltip("在文件管理器中打开插件安装目录")
                                         .on_click(move |_, _window, cx| {
                                             let _ = std::fs::create_dir_all(&pdir_open);
@@ -477,7 +795,12 @@ impl MainShell {
                                     p.status,
                                     corallum_plugin::PluginStatus::Disabled
                                 );
+                                let is_active =
+                                    matches!(p.status, corallum_plugin::PluginStatus::Active);
+                                let first_cmd = p.manifest.commands.first().map(|c| c.id.clone());
                                 let e_tog = entity.clone();
+                                let e_run = entity.clone();
+                                let pid_run = pid.clone();
                                 let perms: Vec<&'static str> =
                                     p.manifest.permissions.iter().map(|pm| pm.label()).collect();
                                 p_col = p_col.child(
@@ -505,11 +828,45 @@ impl MainShell {
                                             perms.join(",")
                                         )))
                                         .child(div().flex_1())
+                                        .when_some(
+                                            if is_active { first_cmd } else { None },
+                                            |row, cmd_id| {
+                                                let e_run = e_run.clone();
+                                                let pid_run = pid_run.clone();
+                                                row.child(
+                                                    Button::new(format!("set-plug-run-{pid_run}"))
+                                                        .primary()
+                                                        .compact()
+                                                        .label(i18n::t(
+                                                            lang,
+                                                            "settings.plugins_run",
+                                                        ))
+                                                        .tooltip("立即执行该插件的主命令")
+                                                        .on_click(move |_, window, cx| {
+                                                            let e_exec = e_run.clone();
+                                                            let p_exec = pid_run.clone();
+                                                            let c_exec = cmd_id.clone();
+                                                            window.close_dialog(cx);
+                                                            window.defer(cx, move |window, cx| {
+                                                                e_exec.update(cx, |shell, cx| {
+                                                                    shell.run_plugin_command(
+                                                                        p_exec, c_exec, window, cx,
+                                                                    );
+                                                                });
+                                                            });
+                                                        }),
+                                                )
+                                            },
+                                        )
                                         .child(
                                             Button::new(format!("set-plug-tog-{pid}"))
                                                 .outline()
                                                 .compact()
-                                                .label(if is_disabled { "启用" } else { "禁用" })
+                                                .label(if is_disabled {
+                                                    i18n::t(lang, "settings.plugins_enable")
+                                                } else {
+                                                    i18n::t(lang, "settings.plugins_disable")
+                                                })
                                                 .tooltip("启用或禁用该插件")
                                                 .on_click(move |_, window, cx| {
                                                     let state = cx.global_mut::<AppState>();
@@ -572,7 +929,7 @@ impl MainShell {
                             Button::new("set-upd-check")
                                 .outline()
                                 .compact()
-                                .label("检查更新")
+                                .label(i18n::t(lang, "settings.check_updates"))
                                 .tooltip("立即从配置的更新源检查是否有新版本")
                                 .on_click(move |_, window, cx| {
                                     e_chk.update(cx, |shell, cx| {
@@ -615,10 +972,19 @@ impl MainShell {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("提交前 Hooks ({})", hooks.len())),
+                                    .child(format!(
+                                        "{} ({})",
+                                        i18n::t(lang, "settings.hooks"),
+                                        hooks.len()
+                                    )),
                             )
                             .child(div().flex_1())
-                            .child(div().text_xs().text_color(muted_fg).child("并发:"));
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(i18n::t(lang, "settings.hooks_concurrency")),
+                            );
                         for n in [1usize, 2, 4, 8] {
                             let e_c = entity.clone();
                             h_header = h_header.child(
@@ -643,7 +1009,7 @@ impl MainShell {
                             Button::new("set-hook-add")
                                 .outline()
                                 .compact()
-                                .label("+ 添加 Hook")
+                                .label(i18n::t(lang, "settings.hooks_add"))
                                 .tooltip("新增一条提交前自动执行的 Pre-commit Hook 检查命令")
                                 .on_click(move |_, window, cx| {
                                     let e_in = e_add_h.clone();
@@ -801,7 +1167,11 @@ impl MainShell {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(format!("配置文件：{}", config_path.display())),
+                            .child(format!(
+                                "{} {}",
+                                i18n::t(lang, "settings.config_file"),
+                                config_path.display()
+                            )),
                     );
 
                     content.child(

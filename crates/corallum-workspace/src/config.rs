@@ -112,11 +112,26 @@ impl CustomScript {
 }
 
 /// Full document persisted to `<config_dir>/config.toml`.
+/// Visual color preset for the UI theme (`default` neutral vs `swiss_coral`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    /// Default neutral `gpui-component` theme colors.
+    #[default]
+    Default,
+    /// Swiss Coral accent preset (`#E03E2D` light / `#F05242` dark).
+    SwissCoral,
+}
+
+/// User configuration persisted to `<config_dir>/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Active UI language.
     #[serde(default)]
     pub language: AppLanguage,
+    /// Active color preset (`default` or `swiss_coral`).
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
     /// Preferred external editor.
     #[serde(default)]
     pub external_editor: ToolSetting,

@@ -30,8 +30,8 @@ use super::{CenterMode, RepoView};
 use crate::dialogs;
 use crate::repo_entity::GraphBranchFilter;
 
-const SIDEBAR_HEADER_HEIGHT: f32 = 26.;
-const SIDEBAR_PINNED_HEADER_HEIGHT: f32 = 22.;
+const SIDEBAR_HEADER_HEIGHT: f32 = 28.;
+const SIDEBAR_PINNED_HEADER_HEIGHT: f32 = 24.;
 const SIDEBAR_ROW_HEIGHT: f32 = 24.;
 
 /// Collapse state of sidebar sections and ref-folder trees.
@@ -290,6 +290,7 @@ impl RepoView {
         let border = theme.border;
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
         let fg = theme.foreground;
 
         let filter_query = self
@@ -329,33 +330,45 @@ impl RepoView {
         let nav_row = |id: String, icon: &'static str, label: String, active: bool| {
             h_flex()
                 .id(ElementId::from(id))
+                .relative()
                 .w_full()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .rounded_none()
                 .gap_2()
                 .items_center()
                 .cursor_pointer()
                 .text_xs()
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::BOLD
                 } else {
                     FontWeight::NORMAL
                 })
                 .bg(if active {
-                    muted.opacity(0.95)
+                    primary.opacity(0.09)
                 } else {
                     Hsla::transparent_black()
                 })
-                .text_color(if active { fg } else { fg.opacity(0.88) })
+                .text_color(if active { fg } else { fg.opacity(0.85) })
                 .hover(|s| s.bg(muted.opacity(0.65)))
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(primary),
+                    )
+                })
                 .child(
                     div()
                         .w(px(14.))
                         .flex_shrink_0()
                         .flex()
                         .justify_center()
-                        .text_color(muted_fg)
+                        .text_color(if active { primary } else { muted_fg })
                         .child(icon),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -368,6 +381,7 @@ impl RepoView {
         };
         let top_nav = v_flex()
             .w_full()
+            .flex_shrink_0()
             .px_2()
             .pt_2()
             .pb_1p5()
@@ -446,7 +460,7 @@ impl RepoView {
         v_flex()
             .size_full()
             .min_h_0()
-            .bg(muted.opacity(0.14))
+            .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(border)
             .child(top_nav)
@@ -456,6 +470,7 @@ impl RepoView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .overflow_hidden()
                     .px_1p5()
                     .child(vlist)
                     .vertical_scrollbar(&self.sidebar_scroll_handle),
@@ -786,6 +801,7 @@ impl RepoView {
                 SidebarRow::PinnedHeader => h_flex()
                     .w_full()
                     .h(px(SIDEBAR_PINNED_HEADER_HEIGHT))
+                    .overflow_hidden()
                     .px_2()
                     .items_center()
                     .gap_1()
@@ -940,9 +956,11 @@ impl RepoView {
                                         Some(message)
                                     };
                                     entity.update(cx, |this, cx| {
-                                        this.run_simple_op_scoped(
+                                        this.run_simple_op_with_undo(
                                             "创建 Stash",
-                                            RefreshScope::STATUS | RefreshScope::STASH,
+                                            Some(crate::repo_entity::UndoAction::PopStash {
+                                                label: "创建 Stash".to_string(),
+                                            }),
                                             cx,
                                             move |runner, root| {
                                                 ops::stash_push(
@@ -989,9 +1007,10 @@ impl RepoView {
                         )))
                         .w_full()
                         .h(px(SIDEBAR_ROW_HEIGHT))
+                        .overflow_hidden()
                         .pl(indent)
                         .pr_2()
-                        .rounded_md()
+                        .rounded_none()
                         .gap_1()
                         .items_center()
                         .cursor_pointer()
@@ -1018,7 +1037,14 @@ impl RepoView {
                             "▾"
                         }))
                         .child(div().text_color(muted_fg).child("📁"))
-                        .child(div().flex_1().min_w_0().truncate().child(folder.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(folder.clone()),
+                        )
                         .into_any_element()
                 }
                 SidebarRow::LocalBranch {
@@ -1055,9 +1081,10 @@ impl RepoView {
                         .id(ElementId::from(format!("sb-rem-hdr:{}:{name}", self.id)))
                         .w_full()
                         .h(px(SIDEBAR_ROW_HEIGHT))
+                        .overflow_hidden()
                         .pl(px(14.))
                         .pr_2()
-                        .rounded_md()
+                        .rounded_none()
                         .gap_1p5()
                         .items_center()
                         .cursor_pointer()
@@ -1141,9 +1168,10 @@ impl RepoView {
                         .id(ElementId::from(format!("sb-rfold:{}:{key}", self.id)))
                         .w_full()
                         .h(px(SIDEBAR_ROW_HEIGHT))
+                        .overflow_hidden()
                         .pl(indent)
                         .pr_2()
-                        .rounded_md()
+                        .rounded_none()
                         .gap_1()
                         .items_center()
                         .cursor_pointer()
@@ -1170,7 +1198,14 @@ impl RepoView {
                             "▸"
                         }))
                         .child(div().text_color(muted_fg).child("📁"))
-                        .child(div().flex_1().min_w_0().truncate().child(folder.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(folder.clone()),
+                        )
                         .into_any_element()
                 }
                 SidebarRow::RemoteBranch {
@@ -1201,7 +1236,9 @@ impl RepoView {
                 SidebarRow::Tag(tag) => {
                     self.render_tag_row(tag, muted, muted_fg, fg, primary, primary_fg, cx)
                 }
-                SidebarRow::Stash(stash) => self.render_stash_row(stash, muted, muted_fg, fg, cx),
+                SidebarRow::Stash(stash) => {
+                    self.render_stash_row(stash, muted, muted_fg, fg, primary, primary_fg, cx)
+                }
                 SidebarRow::Submodule(sub) => {
                     let sub_path = repo_root.join(&sub.path);
                     let sub_rel = sub.path.clone();
@@ -1215,9 +1252,10 @@ impl RepoView {
                         .id(ElementId::from(format!("sb-sub:{}:{}", self.id, sub.path)))
                         .w_full()
                         .h(px(SIDEBAR_ROW_HEIGHT))
+                        .overflow_hidden()
                         .pl(px(20.))
                         .pr_2()
-                        .rounded_md()
+                        .rounded_none()
                         .gap_1p5()
                         .items_center()
                         .cursor_pointer()
@@ -1511,6 +1549,14 @@ impl RepoView {
         let click_name = name.clone();
         let click_oid = oid_opt.clone();
         let click_key = ref_key.clone();
+        let tracking = self.repo.read(cx).branch_tracking.get(&name).cloned();
+        let tracking_label = tracking.as_ref().and_then(|t| match (t.ahead, t.behind) {
+            (0, 0) => None,
+            (a, 0) => Some(format!("{a}↑")),
+            (0, b) => Some(format!("{b}↓")),
+            (a, b) => Some(format!("{a}↑ {b}↓")),
+        });
+        let upstream_gone = tracking.as_ref().is_some_and(|t| t.gone);
         let action_buttons = self.render_branch_filter_buttons(
             id_prefix,
             &ref_key,
@@ -1529,10 +1575,11 @@ impl RepoView {
         h_flex()
             .id(ElementId::from(format!("{id_prefix}:{}:{name}", self.id)))
             .w_full()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .overflow_hidden()
             .pl(indent + px(4.))
             .pr_2()
-            .py_0p5()
-            .rounded_md()
+            .rounded_none()
             .gap_1p5()
             .items_center()
             .cursor_pointer()
@@ -1554,18 +1601,25 @@ impl RepoView {
                 this.sidebar_sections.selected_ref = Some(click_key.clone());
                 if ev.click_count() >= 2 && !is_current {
                     let target = click_name.clone();
-                    this.run_simple_op_scoped(
-                        "切换分支",
-                        RefreshScope::STATUS
-                            | RefreshScope::REFS
-                            | RefreshScope::GRAPH
-                            | RefreshScope::OPERATION_STATE,
-                        cx,
-                        move |runner, root| {
-                            ops::checkout_branch(&runner, &root, &target)
-                                .map_err(|err| err.to_string())
-                        },
-                    );
+                    let prev_ref = {
+                        let repo = this.repo.read(cx);
+                        match &repo.head {
+                            Some(corallum_core::gix_repo::HeadInfo::Branch { name, .. }) => {
+                                Some(name.clone())
+                            }
+                            Some(corallum_core::gix_repo::HeadInfo::Detached { oid }) => {
+                                Some(oid.clone())
+                            }
+                            _ => None,
+                        }
+                    };
+                    let undo = prev_ref.map(|r| crate::repo_entity::UndoAction::CheckoutBack {
+                        prev_ref: r,
+                        label: format!("切换到分支 {target}"),
+                    });
+                    this.run_simple_op_with_undo("切换分支", undo, cx, move |runner, root| {
+                        ops::checkout_branch(&runner, &root, &target).map_err(|err| err.to_string())
+                    });
                 } else if let Some(oid) = &click_oid {
                     this.center_mode = CenterMode::Graph;
                     this.select_commit(oid.clone(), cx);
@@ -1581,9 +1635,12 @@ impl RepoView {
                 let n_rn = name.clone();
                 let n_del = name.clone();
                 let n_cp = name.clone();
+                let oid_jmp = oid_opt.clone();
+                let key_jmp = ref_key.clone();
                 let oid_irb = oid_opt.clone();
                 let gd_m = git_dir_owned.clone();
                 let gd_rb = git_dir_owned.clone();
+                let e_jmp = entity.clone();
                 let e_co = entity.clone();
                 let e_m = entity.clone();
                 let e_rb = entity.clone();
@@ -1595,6 +1652,18 @@ impl RepoView {
 
                 let can_merge_rebase = !is_current && oid_opt.is_some();
                 menu.item(
+                    PopupMenuItem::new("Jump to Latest Commit")
+                        .disabled(oid_jmp.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(oid) = oid_jmp.clone() {
+                                let rk = key_jmp.clone();
+                                e_jmp.update(cx, |this, cx| {
+                                    this.jump_to_commit_in_graph(oid, Some((rk, is_current)), cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
                     PopupMenuItem::new(format!("Checkout '{name}'"))
                         .disabled(is_current)
                         .on_click(move |_, _, cx| {
@@ -1819,6 +1888,28 @@ impl RepoView {
                     })
                     .child(leaf.to_string()),
             )
+            .when(upstream_gone, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(if is_selected { primary_fg } else { warning })
+                        .child("⚠"),
+                )
+            })
+            .when_some(tracking_label, |row, text| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .pr_1()
+                        .text_xs()
+                        .text_color(if is_selected {
+                            primary_fg.opacity(0.9)
+                        } else {
+                            muted_fg
+                        })
+                        .child(text),
+                )
+            })
             .child(action_buttons)
             .into_any_element()
     }
@@ -1872,10 +1963,11 @@ impl RepoView {
         h_flex()
             .id(ElementId::from(format!("{id_prefix}:{}:{full}", self.id)))
             .w_full()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .overflow_hidden()
             .pl(indent + px(4.))
             .pr_2()
-            .py_0p5()
-            .rounded_md()
+            .rounded_none()
             .gap_1p5()
             .items_center()
             .cursor_pointer()
@@ -1909,9 +2001,12 @@ impl RepoView {
                 let f_nb = full.clone();
                 let f_nt = full.clone();
                 let f_cp = full.clone();
+                let oid_jmp = oid_opt.clone();
+                let key_jmp = ref_key.clone();
                 let oid_irb = oid_opt.clone();
                 let gd_m = git_dir_owned.clone();
                 let gd_rb = git_dir_owned.clone();
+                let e_jmp = entity.clone();
                 let e_co = entity.clone();
                 let e_m = entity.clone();
                 let e_rb = entity.clone();
@@ -1921,6 +2016,18 @@ impl RepoView {
 
                 let can_act = oid_opt.is_some();
                 menu.item(
+                    PopupMenuItem::new("Jump to Latest Commit")
+                        .disabled(oid_jmp.is_none())
+                        .on_click(move |_, _, cx| {
+                            if let Some(oid) = oid_jmp.clone() {
+                                let rk = key_jmp.clone();
+                                e_jmp.update(cx, |this, cx| {
+                                    this.jump_to_commit_in_graph(oid, Some((rk, false)), cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
                     PopupMenuItem::new("Checkout…").on_click(move |_, window, cx| {
                         let remote_ref = f_co.clone();
                         let initial = dl_co.clone();
@@ -2142,10 +2249,11 @@ impl RepoView {
         h_flex()
             .id(ElementId::from(format!("sb-tag:{}:{name}", self.id)))
             .w_full()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .overflow_hidden()
             .pl(px(20.))
             .pr_2()
-            .py_0p5()
-            .rounded_md()
+            .rounded_none()
             .gap_1p5()
             .items_center()
             .cursor_pointer()
@@ -2187,9 +2295,7 @@ impl RepoView {
                             .on_click(move |_, _, cx| {
                                 if let Some(oid) = oid_jmp.clone() {
                                     e_jmp.update(cx, |this, cx| {
-                                        this.center_mode = CenterMode::Graph;
-                                        this.select_commit(oid, cx);
-                                        cx.notify();
+                                        this.jump_to_commit_in_graph(oid, None, cx);
                                     });
                                 }
                             }),
@@ -2277,35 +2383,85 @@ impl RepoView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_stash_row(
         &self,
         stash: &StashEntry,
         muted: Hsla,
         muted_fg: Hsla,
         fg: Hsla,
+        primary: Hsla,
+        primary_fg: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let index = stash.index;
         let message = stash.message.clone();
+        let ref_key = format!("stash:{index}");
+        let is_selected = self.sidebar_sections.selected_ref.as_deref() == Some(ref_key.as_str());
+        let oid_click = stash.oid.clone();
+        let key_click = ref_key.clone();
         let entity = cx.entity();
 
         h_flex()
             .id(ElementId::from(format!("sb-stash:{}:{index}", self.id)))
             .w_full()
+            .h(px(SIDEBAR_ROW_HEIGHT))
+            .overflow_hidden()
             .pl(px(20.))
             .pr_2()
-            .py_0p5()
-            .rounded_md()
+            .rounded_none()
             .gap_1p5()
             .items_center()
             .cursor_pointer()
             .text_xs()
-            .text_color(fg)
-            .hover(|s| s.bg(muted.opacity(0.6)))
+            .bg(if is_selected {
+                primary
+            } else {
+                Hsla::transparent_black()
+            })
+            .text_color(if is_selected { primary_fg } else { fg })
+            .hover(|s| {
+                if is_selected {
+                    s.bg(primary)
+                } else {
+                    s.bg(muted.opacity(0.6))
+                }
+            })
             .tooltip(move |window, cx| {
                 let text = format!("stash@{{{index}}}: {message}");
                 gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
             })
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.sidebar_sections.selected_ref = Some(key_click.clone());
+                this.inspector_mode = super::InspectorMode::Details;
+                if let Some(oid) = &oid_click {
+                    this.select_commit(oid.clone(), cx);
+                } else {
+                    let runner = crate::app_state::AppState::runner(cx);
+                    let root = this.repo.read(cx).root.clone();
+                    let selector = format!("stash@{{{index}}}");
+                    cx.spawn(async move |this, cx| {
+                        let resolved = cx
+                            .background_executor()
+                            .spawn(async move {
+                                runner
+                                    .run(CliRequest::read(root, ["rev-parse", &selector]))
+                                    .ok()
+                                    .map(|o| o.stdout.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .await;
+                        if let Some(oid) = resolved {
+                            let _ = this.update(cx, |this, cx| {
+                                this.select_commit(oid, cx);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }))
             .context_menu(move |menu, _window, _cx| {
                 let e_a = entity.clone();
                 let e_p = entity.clone();
@@ -2388,8 +2544,9 @@ fn section_header(
     muted_fg: Hsla,
 ) -> AnyElement {
     h_flex()
-        .mt_2()
         .w_full()
+        .h(px(SIDEBAR_HEADER_HEIGHT))
+        .overflow_hidden()
         .px_1()
         .items_center()
         .gap_0p5()
@@ -2399,6 +2556,7 @@ fn section_header(
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(muted_fg)
+                .truncate()
                 .child(title),
         )
         .child(div().flex_1())
@@ -2407,9 +2565,12 @@ fn section_header(
 }
 
 fn tiny_empty(text: &'static str, muted_fg: Hsla) -> AnyElement {
-    div()
+    h_flex()
+        .w_full()
+        .h(px(SIDEBAR_ROW_HEIGHT))
+        .overflow_hidden()
         .pl(px(28.))
-        .py_0p5()
+        .items_center()
         .text_xs()
         .text_color(muted_fg)
         .child(text)
@@ -2461,9 +2622,24 @@ fn open_delete_branch_dialog(
                             .on_click(move |_, window, cx| {
                                 let name = name_safe.clone();
                                 entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
+                                    let undo = this
+                                        .repo
+                                        .read(cx)
+                                        .refs
+                                        .local_branches
+                                        .iter()
+                                        .find(|b| b.name == name)
+                                        .and_then(|b| b.target_oid.clone())
+                                        .map(|oid| {
+                                            crate::repo_entity::UndoAction::RecreateBranch {
+                                                name: name.clone(),
+                                                oid,
+                                                label: format!("删除分支 {name}"),
+                                            }
+                                        });
+                                    this.run_simple_op_with_undo(
                                         "删除分支",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
+                                        undo,
                                         cx,
                                         move |runner, root| {
                                             ops::delete_branch(&runner, &root, &name, false)
@@ -2482,9 +2658,24 @@ fn open_delete_branch_dialog(
                             .on_click(move |_, window, cx| {
                                 let name = name_force.clone();
                                 entity_force.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
+                                    let undo = this
+                                        .repo
+                                        .read(cx)
+                                        .refs
+                                        .local_branches
+                                        .iter()
+                                        .find(|b| b.name == name)
+                                        .and_then(|b| b.target_oid.clone())
+                                        .map(|oid| {
+                                            crate::repo_entity::UndoAction::RecreateBranch {
+                                                name: name.clone(),
+                                                oid,
+                                                label: format!("强制删除分支 {name}"),
+                                            }
+                                        });
+                                    this.run_simple_op_with_undo(
                                         "强制删除分支",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
+                                        undo,
                                         cx,
                                         move |runner, root| {
                                             ops::delete_branch(&runner, &root, &name, true)

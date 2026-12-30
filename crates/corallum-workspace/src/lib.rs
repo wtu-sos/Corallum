@@ -28,7 +28,8 @@ pub use batch::{
     batch_pull_all,
 };
 pub use config::{
-    AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext, ToolSetting,
+    AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext, ThemePreset,
+    ToolSetting,
 };
 pub use cross_search::{
     DEFAULT_PER_REPO_MATCH_CAP, DEFAULT_SEARCH_CONCURRENCY, GrepMatch, RepoCommitMatches,

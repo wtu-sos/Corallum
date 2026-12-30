@@ -74,12 +74,13 @@ pub use lfs::{
 };
 pub use merge3::{
     AlignedCell, AlignedRow, BlockResolution, ConflictKind, DominantEol, MAX_MERGE_BLOB_BYTES,
-    MergeBlock, MergeBlockKind, MergeCompareOptions, MergeDocument,
+    MergeBlock, MergeBlockKind, MergeCompareOptions, MergeDocument, intra_line_highlights,
 };
 pub use operation_state::{RepoOperationInfo, RepoOperationState, detect_operation_state};
 pub use ops::{
-    CommitSignature, DiscardTarget, OpsError, RemoteInfo, SignatureStatus, StashEntry,
-    commit_signature, commit_with_options, list_stashes_fast, parse_commit_signature,
+    BranchTracking, CommitSignature, DiscardTarget, OpsError, RemoteInfo, SignatureStatus,
+    StashEntry, commit_signature, commit_with_options, list_branch_tracking, list_stashes_fast,
+    parse_commit_signature, parse_upstream_track,
 };
 pub use patch::{
     PatchError, PatchMode, apply_patch_bytes, build_hunk_patch, build_selected_lines_patch,
@@ -100,6 +101,8 @@ pub use submodule::{
     submodule_update, write_gitmodules,
 };
 pub use tree::{
-    BlobPreview, DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_SEARCH_ENTRIES, DEFAULT_MAX_SEARCH_RESULTS,
-    TreeEntry, TreeEntryKind, TreeSearchResult, list_tree_entries, read_blob, search_tree_entries,
+    BlobPreview, DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_SEARCH_ENTRIES,
+    DEFAULT_MAX_SEARCH_RESULTS, ImageDiffPair, ImageDiffSource, ImageVersion, TreeEntry,
+    TreeEntryKind, TreeSearchResult, image_dimensions_from_bytes, is_supported_image,
+    list_tree_entries, load_image_diff_pair, read_blob, search_tree_entries,
 };

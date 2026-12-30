@@ -139,6 +139,44 @@ pub fn revert(
     run_pausable_op(runner, repo_path, git_dir, args)
 }
 
+/// Run a non-interactive `git rebase -i --autosquash --autostash` targeting
+/// the parent of `target_oid` (or `--root` when `target_oid` is a root commit).
+pub fn rebase_autosquash(
+    runner: &CliRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    target_oid: &str,
+) -> Result<OperationOutcome, OpsError> {
+    validate_ref(target_oid)?;
+    let has_parent = runner
+        .run(CliRequest::read(
+            repo_path.to_path_buf(),
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{target_oid}^"),
+            ],
+        ))
+        .is_ok();
+    let mut args = vec![
+        "-c".to_string(),
+        "sequence.editor=true".to_string(),
+        "rebase".to_string(),
+        "-i".to_string(),
+        "--autosquash".to_string(),
+        "--autostash".to_string(),
+    ];
+    if has_parent {
+        args.push(format!("{target_oid}^"));
+    } else {
+        args.push("--root".to_string());
+    }
+    let req =
+        CliRequest::write(repo_path.to_path_buf(), args).with_env("GIT_SEQUENCE_EDITOR", "true");
+    run_pausable_op_request(runner, git_dir, req)
+}
+
 /// Run `git reset --soft|--mixed|--hard <target>`.
 pub fn reset(
     runner: &CliRunner,
@@ -317,7 +355,19 @@ fn run_pausable_op(
     git_dir: &Path,
     args: Vec<String>,
 ) -> Result<OperationOutcome, OpsError> {
-    match runner.run(CliRequest::write(repo_path.to_path_buf(), args)) {
+    run_pausable_op_request(
+        runner,
+        git_dir,
+        CliRequest::write(repo_path.to_path_buf(), args),
+    )
+}
+
+fn run_pausable_op_request(
+    runner: &CliRunner,
+    git_dir: &Path,
+    request: CliRequest,
+) -> Result<OperationOutcome, OpsError> {
+    match runner.run(request) {
         Ok(output) => Ok(OperationOutcome {
             completed: true,
             paused_state: detect_operation_state(git_dir).map(|info| info.state),

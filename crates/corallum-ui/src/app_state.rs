@@ -137,6 +137,9 @@ impl AppState {
     pub fn resolve_diff_tool(cx: &App) -> Option<(PathBuf, Vec<String>)> {
         let state = cx.global::<Self>();
         let setting = &state.config.config().external_diff_tool;
+        if setting.preset_id == "none" {
+            return None;
+        }
         if !setting.program.trim().is_empty() {
             let args = if setting.args.is_empty() {
                 vec!["$LOCAL".into(), "$REMOTE".into()]
@@ -165,6 +168,9 @@ impl AppState {
     pub fn resolve_merge_tool(cx: &App) -> Option<(PathBuf, Vec<String>)> {
         let state = cx.global::<Self>();
         let setting = &state.config.config().external_merge_tool;
+        if setting.preset_id == "none" {
+            return None;
+        }
         if !setting.program.trim().is_empty() {
             let args = if setting.args.is_empty() {
                 vec![

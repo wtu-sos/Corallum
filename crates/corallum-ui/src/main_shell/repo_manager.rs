@@ -299,9 +299,8 @@ impl MainShell {
         col = col.child(recent_card);
 
         div()
-            .flex_1()
+            .size_full()
             .min_h_0()
-            .w_full()
             .overflow_y_scrollbar()
             .id(ElementId::from(format!(
                 "repo-manager-scroll:{}",

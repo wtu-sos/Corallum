@@ -1,0 +1,14 @@
+id = "theme-switcher"
+name = "主题与样式切换器"
+version = "0.1.0"
+description = "每次启动自动切换界面主题、按钮圆角/阴影与背景壁纸，并提供交互式样式切换面板。"
+runtime = "process"
+entry = "run.cmd"
+permissions = ["read_repo", "notify_ui"]
+events = ["app_started"]
+
+[[commands]]
+id = "open"
+title = "打开主题与样式切换器"
+category = "Plugins"
+when_clause = "always"

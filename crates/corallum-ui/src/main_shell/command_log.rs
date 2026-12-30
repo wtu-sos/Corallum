@@ -39,6 +39,7 @@ impl MainShell {
             .py_1()
             .gap_2()
             .items_center()
+            .bg(muted.opacity(0.5))
             .child(
                 Button::new("log-toggle")
                     .ghost()

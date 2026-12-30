@@ -3,6 +3,7 @@
 //! Every write operation is serialized per repository by `CliRunner` and
 //! produces an audit record in the command log.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -215,6 +216,23 @@ pub fn commit_with_options(
     args.push("-F".to_string());
     args.push("-".to_string());
     runner.run(CliRequest::write(repo_path.to_path_buf(), args).with_stdin_text(message))?;
+    head_oid(runner, repo_path)
+}
+
+/// Create a `fixup!` commit targeting `target_oid` (`git commit --fixup=<oid>`).
+/// Returns the new `HEAD` commit OID.
+pub fn commit_fixup(
+    runner: &CliRunner,
+    repo_path: &Path,
+    target_oid: &str,
+    sign: bool,
+) -> Result<String, OpsError> {
+    validate_ref_name(target_oid)?;
+    let mut args = vec!["commit".to_string(), format!("--fixup={target_oid}")];
+    if sign {
+        args.push("-S".to_string());
+    }
+    runner.run(CliRequest::write(repo_path.to_path_buf(), args))?;
     head_oid(runner, repo_path)
 }
 
@@ -447,6 +465,90 @@ pub fn delete_tag(runner: &CliRunner, repo_path: &Path, name: &str) -> Result<()
     Ok(())
 }
 
+/// Tracking status (ahead / behind / gone) for a local branch relative to its
+/// configured upstream branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchTracking {
+    /// Upstream tracking branch short name (e.g. `origin/main`).
+    pub upstream: Option<String>,
+    /// Commits present locally but not on upstream.
+    pub ahead: usize,
+    /// Commits present on upstream but not locally.
+    pub behind: usize,
+    /// `true` when the configured upstream ref no longer exists (`[gone]`).
+    pub gone: bool,
+}
+
+/// Parse Git's `%(upstream:track)` token (`[ahead 3, behind 2]`, `[ahead 1]`,
+/// `[behind 5]`, `[gone]`, or empty string).
+pub fn parse_upstream_track(raw: &str) -> (usize, usize, bool) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (0, 0, false);
+    }
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    let mut gone = false;
+    for part in inner.split(',') {
+        let token = part.trim();
+        if let Some(n) = token.strip_prefix("ahead ") {
+            ahead = n.trim().parse().unwrap_or(0);
+        } else if let Some(n) = token.strip_prefix("behind ") {
+            behind = n.trim().parse().unwrap_or(0);
+        } else if token == "gone" {
+            gone = true;
+        }
+    }
+    (ahead, behind, gone)
+}
+
+/// Fetch upstream tracking counts (`ahead` / `behind` / `gone`) for all local
+/// branches in a single batched `git for-each-ref` call.
+pub fn list_branch_tracking(
+    runner: &CliRunner,
+    repo_path: &Path,
+) -> Result<HashMap<String, BranchTracking>, OpsError> {
+    let output = runner.run(CliRequest::read(
+        repo_path.to_path_buf(),
+        [
+            "for-each-ref",
+            "--format=%(refname:short)\x1f%(upstream:short)\x1f%(upstream:track)",
+            "refs/heads",
+        ],
+    ))?;
+    let mut map = HashMap::new();
+    for line in output.stdout.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\x1f');
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let upstream_raw = parts.next().unwrap_or("").trim();
+        let track_raw = parts.next().unwrap_or("");
+        if upstream_raw.is_empty() {
+            continue;
+        }
+        let (ahead, behind, gone) = parse_upstream_track(track_raw);
+        map.insert(
+            name.to_string(),
+            BranchTracking {
+                upstream: Some(upstream_raw.to_string()),
+                ahead,
+                behind,
+                gone,
+            },
+        );
+    }
+    Ok(map)
+}
+
 // ---------------------------------------------------------------------------
 // Stashes
 // ---------------------------------------------------------------------------
@@ -456,6 +558,9 @@ pub fn delete_tag(runner: &CliRunner, repo_path: &Path, name: &str) -> Result<()
 pub struct StashEntry {
     /// Zero-based stash index as used in `stash@{index}`.
     pub index: usize,
+    /// Full 40-character commit OID for this stash entry, if available.
+    #[serde(default)]
+    pub oid: Option<String>,
     /// Stash subject line (e.g. `WIP on main: 1234567 message`).
     pub message: String,
 }
@@ -464,7 +569,7 @@ pub struct StashEntry {
 pub fn list_stashes(runner: &CliRunner, repo_path: &Path) -> Result<Vec<StashEntry>, OpsError> {
     let output = runner.run(CliRequest::read(
         repo_path.to_path_buf(),
-        ["stash", "list", "--format=%gd\x1f%gs"],
+        ["stash", "list", "--format=%gd\x1f%H\x1f%gs"],
     ))?;
     let mut entries = Vec::new();
     for line in output.stdout.lines() {
@@ -472,18 +577,26 @@ pub fn list_stashes(runner: &CliRunner, repo_path: &Path) -> Result<Vec<StashEnt
         if line.is_empty() {
             continue;
         }
-        if let Some((selector, message)) = line.split_once('\x1f') {
-            let index = selector
-                .trim()
-                .strip_prefix("stash@{")
-                .and_then(|rest| rest.strip_suffix('}'))
-                .and_then(|digits| digits.parse::<usize>().ok())
-                .unwrap_or(entries.len());
-            entries.push(StashEntry {
-                index,
-                message: message.to_string(),
-            });
-        }
+        let mut parts = line.splitn(3, '\x1f');
+        let (Some(selector), Some(oid), Some(message)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let index = selector
+            .trim()
+            .strip_prefix("stash@{")
+            .and_then(|rest| rest.strip_suffix('}'))
+            .and_then(|digits| digits.parse::<usize>().ok())
+            .unwrap_or(entries.len());
+        let oid = {
+            let trimmed = oid.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        entries.push(StashEntry {
+            index,
+            oid,
+            message: message.to_string(),
+        });
     }
     Ok(entries)
 }
@@ -511,11 +624,18 @@ pub fn list_stashes_fast(common_dir: &Path) -> Result<Vec<StashEntry>, OpsError>
         if line.is_empty() {
             continue;
         }
-        let Some((_meta, message)) = line.split_once('\t') else {
+        let Some((meta, message)) = line.split_once('\t') else {
             continue;
         };
+        // Reflog format: `<old_oid> <new_oid> <identity> <timestamp> <tz>\t<message>`
+        let oid = meta
+            .split_whitespace()
+            .nth(1)
+            .filter(|s| s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_string);
         entries.push(StashEntry {
             index: entries.len(),
+            oid,
             message: message.to_string(),
         });
     }

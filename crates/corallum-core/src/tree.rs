@@ -295,3 +295,288 @@ pub fn read_blob(
         bytes: slice.to_vec(),
     })
 }
+
+/// Default maximum image size loaded for visual image diff (10 MiB).
+pub const DEFAULT_MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Which pair of revisions an image diff compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageDiffSource {
+    /// File inside a commit compared against its first parent.
+    Commit { commit_id: String, path: String },
+    /// Staged index version compared against `HEAD`.
+    Staged(String),
+    /// Working-tree file compared against the index.
+    Unstaged(String),
+    /// Newly added untracked file (after-only).
+    Untracked(String),
+}
+
+/// Decoded metadata and raw bytes for one side of an image diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageVersion {
+    /// Raw encoded image bytes.
+    pub bytes: Vec<u8>,
+    /// File size in bytes.
+    pub byte_len: usize,
+    /// Pixel `(width, height)` parsed from the header when recognized.
+    pub dimensions: Option<(u32, u32)>,
+}
+
+/// Before/after pair loaded for visual image diffing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageDiffPair {
+    /// Repository-relative path.
+    pub path: String,
+    /// Previous image version (`None` for newly added files).
+    pub before: Option<ImageVersion>,
+    /// Current image version (`None` for deleted files).
+    pub after: Option<ImageVersion>,
+}
+
+/// Return `true` when `path` has a raster image extension supported by GPUI's
+/// built-in image decoder (PNG, JPEG, GIF, WebP, BMP, ICO, SVG).
+pub fn is_supported_image(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".ico")
+        || lower.ends_with(".svg")
+}
+
+/// Parse pixel `(width, height)` from PNG, GIF, BMP, or JPEG headers without
+/// external image-decoding dependencies.
+pub fn image_dimensions_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk length (4) + "IHDR" (4) + width (4 BE) + height (4 BE)
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some((w, h));
+    }
+    // GIF: "GIF87a" / "GIF89a" + width (2 LE) + height (2 LE)
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return Some((w, h));
+    }
+    // BMP: "BM" + header; DIB BITMAPINFOHEADER width (4 LE @ 18), height (4 LE @ 22)
+    if bytes.len() >= 26 && bytes.starts_with(b"BM") {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    // JPEG: scan SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15 markers.
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            if marker == 0xFF {
+                i += 1;
+                continue;
+            }
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+            if len < 2 || i + 2 + len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && len >= 7 {
+                let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+                return Some((w, h));
+            }
+            i += 2 + len;
+        }
+    }
+    // WebP VP8X / VP8L / VP8
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        if &bytes[12..16] == b"VP8X" {
+            let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            return Some((w, h));
+        }
+        if &bytes[12..16] == b"VP8L" && bytes.len() >= 25 && bytes[20] == 0x2F {
+            let b0 = bytes[21] as u32;
+            let b1 = bytes[22] as u32;
+            let b2 = bytes[23] as u32;
+            let b3 = bytes[24] as u32;
+            let w = 1 + (b0 | ((b1 & 0x3F) << 8));
+            let h = 1 + (((b1 >> 6) | (b2 << 2) | ((b3 & 0x0F) << 10)) & 0x3FFF);
+            return Some((w, h));
+        }
+        if &bytes[12..16] == b"VP8 " && bytes.len() >= 30 {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+fn wrap_image_version(bytes: Vec<u8>, max_bytes: usize) -> Result<ImageVersion, RepoError> {
+    if bytes.len() > max_bytes {
+        return Err(RepoError::Gix(format!(
+            "image exceeds {} MiB preview limit ({} bytes)",
+            max_bytes / (1024 * 1024),
+            bytes.len()
+        )));
+    }
+    let byte_len = bytes.len();
+    let dimensions = image_dimensions_from_bytes(&bytes);
+    Ok(ImageVersion {
+        bytes,
+        byte_len,
+        dimensions,
+    })
+}
+
+fn read_tree_blob_opt(
+    repo: &gix::Repository,
+    commit_oid: gix::ObjectId,
+    clean_path: &str,
+    max_bytes: usize,
+) -> Result<Option<ImageVersion>, RepoError> {
+    let commit = repo.find_commit(commit_oid)?;
+    let root_tree = commit.tree()?;
+    let Some(entry) = root_tree.lookup_entry_by_path(clean_path)? else {
+        return Ok(None);
+    };
+    let obj = entry.object()?;
+    if obj.kind != gix::object::Kind::Blob {
+        return Ok(None);
+    }
+    wrap_image_version(obj.data.to_vec(), max_bytes).map(Some)
+}
+
+fn read_index_blob_opt(
+    runner: &crate::cli::CliRunner,
+    work_root: &std::path::Path,
+    repo: &gix::Repository,
+    clean_path: &str,
+    max_bytes: usize,
+) -> Result<Option<ImageVersion>, RepoError> {
+    let output = runner
+        .run(crate::cli::CliRequest::read(
+            work_root.to_path_buf(),
+            ["ls-files", "-s", "--", clean_path],
+        ))
+        .map_err(|err| RepoError::Gix(err.to_string()))?;
+    // Format: "<mode> <oid> <stage>\t<path>"
+    let Some(oid_hex) = output.stdout.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let _mode = parts.next()?;
+        let oid = parts.next()?;
+        let stage = parts.next()?;
+        (stage == "0").then_some(oid)
+    }) else {
+        return Ok(None);
+    };
+    let oid = gix::ObjectId::from_hex(oid_hex.as_bytes())
+        .map_err(|_| RepoError::InvalidOid(oid_hex.to_string()))?;
+    let obj = repo.find_object(oid)?;
+    if obj.kind != gix::object::Kind::Blob {
+        return Ok(None);
+    }
+    wrap_image_version(obj.data.to_vec(), max_bytes).map(Some)
+}
+
+fn read_worktree_image_opt(
+    work_root: &std::path::Path,
+    clean_path: &str,
+    max_bytes: usize,
+) -> Result<Option<ImageVersion>, RepoError> {
+    let target = work_root.join(clean_path);
+    if !target.is_file() {
+        return Ok(None);
+    }
+    let meta = std::fs::metadata(&target).map_err(|err| RepoError::Gix(err.to_string()))?;
+    if meta.len() as usize > max_bytes {
+        return Err(RepoError::Gix(format!(
+            "image exceeds {} MiB preview limit ({} bytes)",
+            max_bytes / (1024 * 1024),
+            meta.len()
+        )));
+    }
+    let bytes = std::fs::read(&target).map_err(|err| RepoError::Gix(err.to_string()))?;
+    wrap_image_version(bytes, max_bytes).map(Some)
+}
+
+/// Load before/after image bytes and header dimensions for `source` directly
+/// via `gix` and the working tree (resolving index blob OID via `git ls-files -s`
+/// so binary bytes never pass through text stdio).
+pub fn load_image_diff_pair(
+    runner: &crate::cli::CliRunner,
+    gix_repo: &GixRepo,
+    work_root: &std::path::Path,
+    source: &ImageDiffSource,
+    max_bytes: usize,
+) -> Result<ImageDiffPair, RepoError> {
+    let repo = gix_repo.inner().to_thread_local();
+    match source {
+        ImageDiffSource::Commit { commit_id, path } => {
+            let clean_path = path.trim().trim_matches('/').replace('\\', "/");
+            let oid = gix::ObjectId::from_hex(commit_id.trim().as_bytes())
+                .map_err(|_| RepoError::InvalidOid(commit_id.clone()))?;
+            let commit = repo.find_commit(oid)?;
+            let parent_oid = commit.parent_ids().next().map(|id| id.detach());
+            let before = match parent_oid {
+                Some(pid) => read_tree_blob_opt(&repo, pid, &clean_path, max_bytes)?,
+                None => None,
+            };
+            let after = read_tree_blob_opt(&repo, oid, &clean_path, max_bytes)?;
+            Ok(ImageDiffPair {
+                path: clean_path,
+                before,
+                after,
+            })
+        }
+        ImageDiffSource::Staged(path) => {
+            let clean_path = path.trim().trim_matches('/').replace('\\', "/");
+            let head_oid = repo.head_id().ok().map(|id| id.detach());
+            let before = match head_oid {
+                Some(hid) => read_tree_blob_opt(&repo, hid, &clean_path, max_bytes)?,
+                None => None,
+            };
+            let after = read_index_blob_opt(runner, work_root, &repo, &clean_path, max_bytes)?;
+            Ok(ImageDiffPair {
+                path: clean_path,
+                before,
+                after,
+            })
+        }
+        ImageDiffSource::Unstaged(path) => {
+            let clean_path = path.trim().trim_matches('/').replace('\\', "/");
+            let before = read_index_blob_opt(runner, work_root, &repo, &clean_path, max_bytes)?;
+            let after = read_worktree_image_opt(work_root, &clean_path, max_bytes)?;
+            Ok(ImageDiffPair {
+                path: clean_path,
+                before,
+                after,
+            })
+        }
+        ImageDiffSource::Untracked(path) => {
+            let clean_path = path.trim().trim_matches('/').replace('\\', "/");
+            let after = read_worktree_image_opt(work_root, &clean_path, max_bytes)?;
+            Ok(ImageDiffPair {
+                path: clean_path,
+                before: None,
+                after,
+            })
+        }
+    }
+}

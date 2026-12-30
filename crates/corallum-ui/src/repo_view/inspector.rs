@@ -32,7 +32,6 @@ impl RepoView {
     pub(super) fn render_inspector(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let border = theme.border;
-        let muted = theme.muted;
         let fg = theme.foreground;
 
         let primary = theme.primary;
@@ -62,12 +61,21 @@ impl RepoView {
                     cx.notify();
                 }))
             };
+        let lang = crate::app_state::AppState::language(cx);
         let changes_count = self.commit_changes.len();
-        let details_btn = tab_btn("insp-details", InspectorMode::Details, "提交", cx);
+        let details_btn = tab_btn(
+            "insp-details",
+            InspectorMode::Details,
+            crate::i18n::t(lang, "inspector.commit"),
+            cx,
+        );
         let changes_label = if changes_count > 0 {
-            format!("变更 ({changes_count})")
+            format!(
+                "{} ({changes_count})",
+                crate::i18n::t(lang, "inspector.changes")
+            )
         } else {
-            "变更".to_string()
+            crate::i18n::t(lang, "inspector.changes").to_string()
         };
         let changes_btn = widgets::underline_tab(
             format!("insp-changes:{}", self.id),
@@ -81,9 +89,24 @@ impl RepoView {
             this.inspector_mode = InspectorMode::Changes;
             cx.notify();
         }));
-        let history_btn = tab_btn("insp-history", InspectorMode::FileHistory, "历史", cx);
-        let blame_btn = tab_btn("insp-blame", InspectorMode::Blame, "Blame", cx);
-        let tree_btn = tab_btn("insp-tree", InspectorMode::Tree, "文件树", cx);
+        let history_btn = tab_btn(
+            "insp-history",
+            InspectorMode::FileHistory,
+            crate::i18n::t(lang, "inspector.history"),
+            cx,
+        );
+        let blame_btn = tab_btn(
+            "insp-blame",
+            InspectorMode::Blame,
+            crate::i18n::t(lang, "inspector.blame"),
+            cx,
+        );
+        let tree_btn = tab_btn(
+            "insp-tree",
+            InspectorMode::Tree,
+            crate::i18n::t(lang, "inspector.tree"),
+            cx,
+        );
 
         let header = h_flex()
             .w_full()
@@ -147,7 +170,7 @@ impl RepoView {
             .min_w_0()
             .border_l_1()
             .border_color(border)
-            .bg(muted.opacity(0.08))
+            .bg(cx.theme().background)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -155,9 +178,10 @@ impl RepoView {
 
     fn render_commit_summary(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let border = theme.border;
         let muted_fg = theme.muted_foreground;
 
-        let mut col = v_flex().gap_1p5().px_3().py_2().w_full();
+        let mut col = v_flex().gap_1p5().px_3().py_3().w_full();
 
         if self.detail_loading {
             return col
@@ -183,8 +207,11 @@ impl RepoView {
 
         col = col.child(
             div()
+                .pb_2()
+                .border_b_1()
+                .border_color(border)
                 .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BLACK)
                 .child(detail.summary.clone()),
         );
         let trimmed = detail.message.trim();
@@ -195,13 +222,18 @@ impl RepoView {
         if !body_after_summary.is_empty() {
             col = col.child(
                 div()
+                    .pt_1()
                     .text_xs()
                     .text_color(muted_fg)
                     .child(body_after_summary.to_string()),
             );
         }
         col = col
-            .child(widgets::info_row("SHA", detail.id.clone(), muted_fg))
+            .child(
+                div()
+                    .pt_1()
+                    .child(widgets::info_row("SHA", detail.id.clone(), muted_fg)),
+            )
             .child(widgets::info_row(
                 "作者",
                 format!(
@@ -257,26 +289,32 @@ impl RepoView {
 
     fn render_commit_files_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let border = theme.border;
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
         let primary = theme.primary;
+        let success = theme.success;
+        let warning = theme.warning;
         let mono = theme.mono_font_family.clone();
 
-        let mut col = v_flex().gap_1().px_3().py_2().w_full();
+        let mut col = v_flex().gap_0().px_3().py_2().w_full();
         let Some(detail) = self.commit_detail.clone() else {
             return col
                 .child(div().text_xs().text_color(muted_fg).child("未选择提交"))
                 .into_any_element();
         };
 
-        col = col.child(widgets::section_title(
-            format!("变更文件 ({})", self.commit_changes.len()),
-            muted_fg,
+        col = col.child(div().pb_1p5().border_b_1().border_color(border).child(
+            widgets::section_title(
+                format!("变更文件 ({})", self.commit_changes.len()),
+                cx.theme().foreground,
+            ),
         ));
 
         if self.commit_changes.is_empty() {
             col = col.child(
                 div()
+                    .pt_1p5()
                     .text_xs()
                     .text_color(muted_fg)
                     .child("(该提交没有相对第一父提交的文件变更)"),
@@ -291,26 +329,44 @@ impl RepoView {
             };
             let selected = self.diff_selection.as_ref() == Some(&selection);
             let click_selection = selection.clone();
+            let status_color = match change.status {
+                FileDiffStatus::Added => success,
+                FileDiffStatus::Deleted | FileDiffStatus::Unmerged => primary,
+                FileDiffStatus::Modified | FileDiffStatus::TypeChanged => warning,
+                FileDiffStatus::Renamed | FileDiffStatus::Copied => hsla(0.60, 0.72, 0.44, 1.0),
+                FileDiffStatus::Unknown => muted_fg,
+            };
             let mut row = h_flex()
                 .id(ElementId::from(format!(
                     "commit-file:{:?}:{}:{}",
                     self.id, detail.id, change.path
                 )))
+                .relative()
                 .w_full()
                 .px_2()
-                .py_1()
-                .rounded_md()
+                .py_1p5()
+                .rounded_none()
                 .gap_2()
                 .items_center()
+                .border_b_1()
+                .border_color(border.opacity(0.45))
                 .cursor_pointer()
-                .hover(|style| style.bg(muted.opacity(0.5)))
+                .hover(|style| style.bg(muted.opacity(0.6)))
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.inspector_mode = InspectorMode::Changes;
                     this.load_diff(click_selection.clone(), false, cx);
                     cx.notify();
                 }));
             if selected {
-                row = row.bg(primary.opacity(0.12));
+                row = row.bg(primary.opacity(0.09)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(primary),
+                );
             }
             let label = if let Some(old) = &change.old_path
                 && old != &change.path
@@ -322,9 +378,18 @@ impl RepoView {
             row = row
                 .child(
                     div()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_none()
+                        .border_1()
+                        .border_color(status_color)
                         .font_family(mono.clone())
                         .text_xs()
-                        .text_color(primary)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(status_color)
                         .child(status_label(change.status)),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_sm().child(label))
@@ -543,6 +608,15 @@ impl RepoView {
         let Some(meta) = self.diff_meta.clone() else {
             return centered("选择文件以查看 Diff".to_string(), muted_fg);
         };
+        let selected_path = self.diff_selection.as_ref().map(|s| match s {
+            DiffSelection::Commit { path, .. }
+            | DiffSelection::Staged(path)
+            | DiffSelection::Unstaged(path)
+            | DiffSelection::Untracked(path) => path.as_str(),
+        });
+        if meta.is_binary && selected_path.is_some_and(corallum_core::tree::is_supported_image) {
+            return self.render_image_diff(cx);
+        }
         if meta.is_binary {
             return centered("二进制文件：不支持文本 Diff 预览".to_string(), muted_fg);
         }

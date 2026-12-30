@@ -1,7 +1,7 @@
 //! Plugin host orchestration: manifest discovery, `CommandRegistry`, typed
 //! `EventBus`, permission enforcement, and dual-runtime dispatch.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use crate::manifest::{
     PluginCommandDescriptor, PluginEventKind, PluginManifest, PluginPermission, PluginRuntimeKind,
 };
 use crate::process_runtime::{DEFAULT_PLUGIN_TIMEOUT, call_process_plugin};
+use crate::ui::{PluginEffect, PluginUiView};
 use crate::wasm_runtime::{DEFAULT_WASM_FUEL, WasmModuleCache, execute_wasm_file_cached};
 
 /// Runtime status of one discovered plugin.
@@ -54,10 +55,16 @@ pub struct PluginContext {
     pub selected_file: String,
     #[serde(default)]
     pub event: Option<PluginEventKind>,
+    /// Action identifier when a button inside a declarative UI dialog is clicked.
+    #[serde(default)]
+    pub action_id: Option<String>,
+    /// Current form field values submitted alongside `action_id`.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
 }
 
 /// Structured result returned by a plugin invocation.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PluginExecutionResult {
     /// Optional notification string shown in the UI banner.
     #[serde(default)]
@@ -68,6 +75,12 @@ pub struct PluginExecutionResult {
     /// Diagnostic log lines emitted during execution.
     #[serde(default)]
     pub logs: Vec<String>,
+    /// Optional declarative UI view rendered in an interactive host dialog.
+    #[serde(default)]
+    pub ui: Option<PluginUiView>,
+    /// Optional structured side-effects applied by the host.
+    #[serde(default)]
+    pub effects: Vec<PluginEffect>,
 }
 
 /// Registered command contributed by an active plugin.
@@ -174,13 +187,18 @@ pub struct PreparedCommand {
 }
 
 impl PreparedCommand {
+    /// Whether the plugin manifest declared `permission`.
+    pub fn has_permission(&self, permission: PluginPermission) -> bool {
+        self.permissions.contains(&permission)
+    }
+
     /// Execute the prepared command without holding [`PluginHost`]'s mutex.
     pub fn execute(
         &self,
         platform: &dyn PlatformServices,
         ctx: &PluginContext,
     ) -> Result<PluginExecutionResult, PluginError> {
-        match self.runtime {
+        let result = match self.runtime {
             PluginRuntimeKind::Process => call_process_plugin(
                 platform,
                 &self.entry,
@@ -197,7 +215,12 @@ impl PreparedCommand {
                 self.wasm_fuel,
                 &self.wasm_cache,
             ),
+        }?;
+        if let Some(view) = &result.ui {
+            view.validate()
+                .map_err(|err| PluginError::Runtime(err.to_string()))?;
         }
+        Ok(result)
     }
 }
 
@@ -264,6 +287,37 @@ impl PluginHost {
     /// Event bus populated by active plugins.
     pub fn event_bus(&self) -> &EventBus {
         &self.event_bus
+    }
+
+    /// Snapshot [`PreparedCommand`]s for all active plugins subscribed to `event`.
+    pub fn prepare_event_subscribers(&self, event: PluginEventKind) -> Vec<PreparedCommand> {
+        let mut out = Vec::new();
+        for plugin_id in self.event_bus.subscribers_for(event) {
+            if let Some(p) = self
+                .plugins
+                .iter()
+                .find(|p| p.manifest.id == plugin_id && p.status == PluginStatus::Active)
+            {
+                let cmd_id = p
+                    .manifest
+                    .commands
+                    .first()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| "on_event".to_string());
+                out.push(PreparedCommand {
+                    plugin_id: p.manifest.id.clone(),
+                    command_id: cmd_id,
+                    dir: p.dir.clone(),
+                    entry: p.manifest.resolve_entry(&p.dir),
+                    runtime: p.manifest.runtime,
+                    permissions: p.manifest.permissions.clone(),
+                    timeout: self.timeout,
+                    wasm_fuel: self.wasm_fuel,
+                    wasm_cache: Arc::clone(&self.wasm_cache),
+                });
+            }
+        }
+        out
     }
 
     /// Rescan `plugins_dir` and rebuild command registry + event bus.
