@@ -328,9 +328,10 @@ impl RepoView {
         muted_fg: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = crate::app_state::AppState::language(cx);
         let scope_label = match self.filter_scope {
-            WalkScope::HeadOnly => "仅 HEAD",
-            WalkScope::AllRefs => "全部分支",
+            WalkScope::HeadOnly => crate::i18n::tr(lang, "仅 HEAD", "HEAD Only"),
+            WalkScope::AllRefs => crate::i18n::tr(lang, "全部分支", "All Refs"),
         };
         h_flex()
             .w_full()
@@ -358,7 +359,11 @@ impl RepoView {
                     .outline()
                     .compact()
                     .label(scope_label)
-                    .tooltip("切换搜索范围：仅当前 HEAD 或全部分支")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "切换搜索范围：仅当前 HEAD 或全部分支",
+                        "Toggle search scope between HEAD only and all refs",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.filter_scope = match this.filter_scope {
                             WalkScope::HeadOnly => WalkScope::AllRefs,
@@ -371,8 +376,12 @@ impl RepoView {
                 Button::new(format!("filt-run:{}", self.id))
                     .primary()
                     .compact()
-                    .label("搜索")
-                    .tooltip("按关键字、作者与路径条件筛选提交历史")
+                    .label(crate::i18n::tr(lang, "搜索", "Search"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "按关键字、作者与路径条件筛选提交历史",
+                        "Filter commit history by keyword, author, path, or jump to SHA",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.apply_graph_filter(cx);
                     })),
@@ -382,8 +391,12 @@ impl RepoView {
                     Button::new(format!("filt-clear:{}", self.id))
                         .ghost()
                         .compact()
-                        .label("清除")
-                        .tooltip("清空搜索条件并恢复显示完整提交图")
+                        .label(crate::i18n::tr(lang, "清除", "Clear"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "清空搜索条件并恢复显示完整提交图",
+                            "Clear search filters and restore the full commit graph",
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.filter_grep_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));

@@ -82,6 +82,7 @@ pub fn prompt_input_dialog(
     };
 
     let content_input = input.clone();
+    let lang = crate::app_state::AppState::language(cx);
     window.open_dialog(cx, move |dialog, _, _| {
         let content_input = content_input.clone();
         let description = description.clone();
@@ -98,6 +99,7 @@ pub fn prompt_input_dialog(
                 )
             })
             .footer(dialog_footer(
+                lang,
                 ok_label.clone(),
                 input.clone(),
                 Arc::clone(&on_submit),
@@ -137,6 +139,7 @@ pub fn prompt_directory_dialog(
     let on_submit: InputSubmitHandler = Arc::new(on_submit);
 
     let content_input = input.clone();
+    let lang = crate::app_state::AppState::language(cx);
     window.open_dialog(cx, move |dialog, _, _| {
         let content_input = content_input.clone();
         let description = description.clone();
@@ -161,8 +164,12 @@ pub fn prompt_directory_dialog(
                                 .child(
                                     Button::new("corallum-dialog-browse")
                                         .outline()
-                                        .label("浏览…")
-                                        .tooltip("打开系统目录选择对话框")
+                                        .label(crate::i18n::tr(lang, "浏览…", "Browse…"))
+                                        .tooltip(crate::i18n::tr(
+                                            lang,
+                                            "打开系统目录选择对话框",
+                                            "Open the system folder picker",
+                                        ))
                                         .on_click(move |_, window, cx| {
                                             let receiver = cx.prompt_for_paths(PathPromptOptions {
                                                 files: false,
@@ -195,6 +202,7 @@ pub fn prompt_directory_dialog(
                 )
             })
             .footer(dialog_footer(
+                lang,
                 ok_label.clone(),
                 input.clone(),
                 Arc::clone(&on_submit),
@@ -204,6 +212,7 @@ pub fn prompt_directory_dialog(
 }
 
 fn dialog_footer(
+    lang: corallum_workspace::AppLanguage,
     ok_label: SharedString,
     input: Entity<InputState>,
     on_submit: InputSubmitHandler,
@@ -216,8 +225,12 @@ fn dialog_footer(
         .child(
             Button::new("corallum-dialog-cancel")
                 .outline()
-                .label("取消")
-                .tooltip("取消操作并关闭对话框")
+                .label(crate::i18n::t(lang, "common.cancel"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "取消操作并关闭对话框",
+                    "Cancel and close dialog",
+                ))
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
                 }),
@@ -226,7 +239,11 @@ fn dialog_footer(
             Button::new("corallum-dialog-ok")
                 .with_variant(ok_variant)
                 .label(ok_label)
-                .tooltip("确认当前输入并执行操作")
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "确认当前输入并执行操作",
+                    "Confirm input and run action",
+                ))
                 .on_click(move |_, window, cx| {
                     let value = input.read(cx).value().trim().to_string();
                     on_submit(value, window, cx);

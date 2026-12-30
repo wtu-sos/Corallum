@@ -14,6 +14,7 @@ use crate::widgets;
 
 impl MainShell {
     pub(super) fn render_command_log(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -45,18 +46,26 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label(if self.log_expanded { "▾" } else { "▸" })
-                    .tooltip("展开或折叠 Git 命令执行日志面板")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "展开或折叠 Git 命令执行日志面板",
+                        "Expand or collapse Git command log panel",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.log_expanded = !this.log_expanded;
                         cx.notify();
                     })),
             )
             .child(widgets::section_title(
-                format!("命令日志 ({total})"),
+                format!("{} ({total})", crate::i18n::t(lang, "log.title")),
                 muted_fg,
             ));
         if errors_only {
-            header = header.child(widgets::chip("仅看错误", warning, primary_fg));
+            header = header.child(widgets::chip(
+                crate::i18n::t(lang, "log.errors_only"),
+                warning,
+                primary_fg,
+            ));
         }
         header = header
             .child(div().flex_1())
@@ -65,11 +74,15 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label(if errors_only {
-                        "显示全部"
+                        crate::i18n::t(lang, "log.show_all")
                     } else {
-                        "仅看错误"
+                        crate::i18n::t(lang, "log.errors_only")
                     })
-                    .tooltip("在全部命令记录与仅失败命令之间切换")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "在全部命令记录与仅失败命令之间切换",
+                        "Toggle between all commands and failed commands only",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.log_errors_only = !this.log_errors_only;
                         cx.notify();
@@ -79,8 +92,12 @@ impl MainShell {
                 Button::new("log-clear")
                     .ghost()
                     .compact()
-                    .label("清空")
-                    .tooltip("清空内存中的命令执行日志记录")
+                    .label(crate::i18n::t(lang, "log.clear"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "清空内存中的命令执行日志记录",
+                        "Clear in-memory command log records",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         AppState::runner(cx).clear_records();
                         this.last_log_count = 0;
@@ -99,14 +116,18 @@ impl MainShell {
             let mut list = v_flex().gap_1().px_3().py_2();
             if recent.is_empty() {
                 list = list.child(div().text_xs().text_color(muted_fg).child(if total == 0 {
-                    "暂无命令记录。打开仓库或执行 Git 操作后，命令会记录在这里。"
+                    crate::i18n::tr(
+                        lang,
+                        "暂无命令记录。打开仓库或执行 Git 操作后，命令会记录在这里。",
+                        "No command records yet. Git commands executed here will appear below.",
+                    )
                 } else {
-                    "没有失败的命令。"
+                    crate::i18n::tr(lang, "没有失败的命令。", "No failed commands.")
                 }));
             }
             for record in &recent {
                 list = list.child(render_record_row(
-                    record, &mono, muted, muted_fg, primary, primary_fg, success, danger,
+                    lang, record, &mono, muted, muted_fg, primary, primary_fg, success, danger,
                 ));
             }
             container = container.child(
@@ -124,6 +145,7 @@ impl MainShell {
 
 #[allow(clippy::too_many_arguments)]
 fn render_record_row(
+    lang: corallum_workspace::AppLanguage,
     record: &CommandRecord,
     mono: &SharedString,
     muted: Hsla,
@@ -195,8 +217,12 @@ fn render_record_row(
                     Button::new(format!("log-copy:{}", record.id))
                         .ghost()
                         .compact()
-                        .label("复制")
-                        .tooltip("将该条命令完整参数复制到剪贴板")
+                        .label(crate::i18n::t(lang, "log.copy"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "将该条命令完整参数复制到剪贴板",
+                            "Copy full command line to clipboard",
+                        ))
                         .on_click(move |_, _window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_target.clone()));
                         }),

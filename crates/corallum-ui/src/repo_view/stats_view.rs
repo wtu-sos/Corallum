@@ -46,6 +46,7 @@ impl RepoView {
     }
 
     pub(super) fn render_stats_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
@@ -59,7 +60,7 @@ impl RepoView {
             .gap_2()
             .items_center()
             .child(widgets::section_title(
-                "仓库统计 (Gix 直读)",
+                crate::i18n::tr(lang, "仓库统计 (Gix 直读)", "Repository Stats (Gix)"),
                 theme.foreground,
             ))
             .child(div().flex_1())
@@ -67,18 +68,32 @@ impl RepoView {
                 Button::new("stats-refresh")
                     .outline()
                     .compact()
-                    .label("重新统计")
-                    .tooltip("重新遍历 HEAD 历史并更新贡献者与提交趋势统计")
+                    .label(crate::i18n::tr(lang, "重新统计", "Refresh Stats"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "重新遍历 HEAD 历史并更新贡献者与提交趋势统计",
+                        "Re-scan HEAD history to update contributor and commit stats",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| this.load_stats(cx))),
             );
 
         let mut body = v_flex().w_full().gap_4().p_3();
         if self.stats_loading {
-            body = body.child(widgets::empty_hint("正在统计提交历史…", muted_fg));
+            body = body.child(widgets::empty_hint(
+                crate::i18n::tr(
+                    lang,
+                    "正在统计提交历史…",
+                    "Computing repository statistics…",
+                ),
+                muted_fg,
+            ));
         } else if let Some(stats) = &self.repo_stats {
             body = body.child(div().text_sm().child(format!(
-                "已采样提交总数：{}（最多 {} 条）",
-                stats.total_commits_sampled, DEFAULT_STATS_MAX_COMMITS
+                "{} {} ({} {})",
+                crate::i18n::tr(lang, "已采样提交总数：", "Sampled commits:"),
+                stats.total_commits_sampled,
+                crate::i18n::tr(lang, "最多", "max"),
+                DEFAULT_STATS_MAX_COMMITS
             )));
 
             // Contributors bar chart
@@ -89,9 +104,10 @@ impl RepoView {
                 .max()
                 .unwrap_or(1)
                 .max(1) as f32;
-            let mut contrib_col = v_flex()
-                .gap_1()
-                .child(widgets::section_title("贡献者排行", muted_fg));
+            let mut contrib_col = v_flex().gap_1().child(widgets::section_title(
+                crate::i18n::tr(lang, "贡献者排行", "Top Contributors"),
+                muted_fg,
+            ));
             for c in stats.contributors.iter().take(15) {
                 let ratio = (c.commits as f32 / max_c).clamp(0.02, 1.0);
                 contrib_col = contrib_col.child(
@@ -127,9 +143,10 @@ impl RepoView {
                 .max()
                 .unwrap_or(1)
                 .max(1) as f32;
-            let mut month_col = v_flex()
-                .gap_1()
-                .child(widgets::section_title("按月提交趋势", muted_fg));
+            let mut month_col = v_flex().gap_1().child(widgets::section_title(
+                crate::i18n::tr(lang, "按月提交趋势", "Monthly Commits"),
+                muted_fg,
+            ));
             for (ym, count) in stats.commits_by_month.iter().rev().take(12).rev() {
                 let ratio = (*count as f32 / max_m).clamp(0.02, 1.0);
                 month_col = month_col.child(
@@ -198,12 +215,19 @@ impl RepoView {
             body = body.child(
                 v_flex()
                     .gap_1()
-                    .child(widgets::section_title("24 小时活跃分布 (UTC)", muted_fg))
+                    .child(widgets::section_title(
+                        crate::i18n::tr(lang, "24 小时活跃分布 (UTC)", "24-Hour Activity (UTC)"),
+                        muted_fg,
+                    ))
                     .child(hours_row),
             );
         } else {
             body = body.child(widgets::empty_hint(
-                "点击“重新统计”生成仓库报告。",
+                crate::i18n::tr(
+                    lang,
+                    "点击“重新统计”生成仓库报告。",
+                    "Click \"Refresh Stats\" to generate the report.",
+                ),
                 muted_fg,
             ));
         }

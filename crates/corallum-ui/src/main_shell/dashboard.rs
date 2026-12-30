@@ -108,6 +108,7 @@ impl MainShell {
     }
 
     pub(super) fn render_dashboard(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -125,7 +126,14 @@ impl MainShell {
                 .active_workspace_id
                 .and_then(|id| state.workspaces.get(id))
             {
-                (format!("工作区仪表盘 · {}", ws.name), ws.repos.clone())
+                (
+                    format!(
+                        "{} · {}",
+                        crate::i18n::tr(lang, "工作区仪表盘", "Workspace Dashboard"),
+                        ws.name
+                    ),
+                    ws.repos.clone(),
+                )
             } else {
                 let recents = state
                     .recent
@@ -141,7 +149,15 @@ impl MainShell {
                         last_opened: r.last_opened,
                     })
                     .collect();
-                ("工作区仪表盘 · 最近仓库".to_string(), recents)
+                (
+                    crate::i18n::tr(
+                        lang,
+                        "工作区仪表盘 · 最近仓库",
+                        "Workspace Dashboard · Recent",
+                    )
+                    .to_string(),
+                    recents,
+                )
             };
             (title, entries, state.badge_cache.clone())
         };
@@ -163,9 +179,13 @@ impl MainShell {
                     .label(if self.batch_ff_only {
                         "Pull: --ff-only"
                     } else {
-                        "Pull: 默认"
+                        crate::i18n::tr(lang, "Pull: 默认", "Pull: Default")
                     })
-                    .tooltip("切换批量 Pull 是否仅允许快进合并（--ff-only）")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "切换批量 Pull 是否仅允许快进合并（--ff-only）",
+                        "Toggle --ff-only mode for batch Pull",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.batch_ff_only = !this.batch_ff_only;
                         cx.notify();
@@ -176,8 +196,12 @@ impl MainShell {
                     .primary()
                     .compact()
                     .loading(self.batch_running)
-                    .label("全部 Fetch")
-                    .tooltip("并行对当前工作区中的所有仓库执行 git fetch")
+                    .label(crate::i18n::tr(lang, "全部 Fetch", "Fetch All"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "并行对当前工作区中的所有仓库执行 git fetch",
+                        "Run git fetch across all workspace repositories in parallel",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| this.run_batch_remote(false, cx))),
             )
             .child(
@@ -185,8 +209,12 @@ impl MainShell {
                     .outline()
                     .compact()
                     .loading(self.batch_running)
-                    .label("全部 Pull")
-                    .tooltip("并行对当前工作区中的所有仓库执行 git pull")
+                    .label(crate::i18n::tr(lang, "全部 Pull", "Pull All"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "并行对当前工作区中的所有仓库执行 git pull",
+                        "Run git pull across all workspace repositories in parallel",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| this.run_batch_remote(true, cx))),
             );
 
@@ -197,8 +225,16 @@ impl MainShell {
                 Button::new("dash-retry-failed")
                     .outline()
                     .compact()
-                    .label(format!("重试失败 ({})", report.failed_count()))
-                    .tooltip("仅重新执行上次批量操作失败的仓库")
+                    .label(format!(
+                        "{} ({})",
+                        crate::i18n::tr(lang, "重试失败", "Retry Failed"),
+                        report.failed_count()
+                    ))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "仅重新执行上次批量操作失败的仓库",
+                        "Re-run only repositories that failed in the last batch",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| this.retry_failed_batch(cx))),
             );
         }
@@ -215,8 +251,10 @@ impl MainShell {
                 .bg(muted.opacity(0.2))
                 .child(widgets::section_title(
                     format!(
-                        "批量操作报告：成功 {} · 失败 {}",
+                        "{} {} · {} {}",
+                        crate::i18n::tr(lang, "批量操作报告：成功", "Batch report: ok"),
                         report.succeeded_count(),
+                        crate::i18n::tr(lang, "失败", "failed"),
                         report.failed_count()
                     ),
                     muted_fg,
@@ -294,14 +332,22 @@ impl MainShell {
                 );
 
             if missing {
-                row = row.child(widgets::chip("目录缺失", danger, primary_fg));
+                row = row.child(widgets::chip(
+                    crate::i18n::tr(lang, "目录缺失", "Missing"),
+                    danger,
+                    primary_fg,
+                ));
             } else if let Some(b) = badge {
                 if let Some(branch) = &b.branch {
                     row = row.child(widgets::chip(branch.clone(), muted, muted_fg));
                 }
                 if b.dirty_count + b.staged_count > 0 {
                     row = row.child(widgets::chip(
-                        format!("● {} 变更", b.dirty_count + b.staged_count),
+                        format!(
+                            "● {} {}",
+                            b.dirty_count + b.staged_count,
+                            crate::i18n::tr(lang, "变更", "changes")
+                        ),
                         warning.opacity(0.25),
                         warning,
                     ));
@@ -315,25 +361,37 @@ impl MainShell {
                 }
                 if b.behind > 0 {
                     row = row.child(widgets::chip(
-                        format!("⇣{} 落后", b.behind),
+                        format!("⇣{} {}", b.behind, crate::i18n::tr(lang, "落后", "behind")),
                         warning.opacity(0.28),
                         warning,
                     ));
                 }
                 if b.has_conflicts {
-                    row = row.child(widgets::chip("冲突警告", danger, primary_fg));
+                    row = row.child(widgets::chip(
+                        crate::i18n::tr(lang, "冲突警告", "Conflicts"),
+                        danger,
+                        primary_fg,
+                    ));
                 } else if let Some(op) = b.in_progress {
                     row = row.child(widgets::chip(op.badge_label(), danger, primary_fg));
                 }
                 if b.stash_count >= 3 {
                     row = row.child(widgets::chip(
-                        format!("{} Stash 堆积", b.stash_count),
+                        format!(
+                            "{} {}",
+                            b.stash_count,
+                            crate::i18n::tr(lang, "Stash 堆积", "stashes")
+                        ),
                         warning.opacity(0.22),
                         warning,
                     ));
                 }
             } else {
-                row = row.child(div().text_xs().text_color(muted_fg).child("等待探测…"));
+                row = row.child(div().text_xs().text_color(muted_fg).child(crate::i18n::tr(
+                    lang,
+                    "等待探测…",
+                    "Pending…",
+                )));
             }
 
             row = row.child(

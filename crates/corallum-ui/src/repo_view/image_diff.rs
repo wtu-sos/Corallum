@@ -109,6 +109,7 @@ fn checkerboard_bg(dark: bool) -> Hsla {
 
 impl RepoView {
     pub(super) fn render_image_diff(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = crate::app_state::AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -123,12 +124,11 @@ impl RepoView {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child("正在加载图片对比…"),
-                )
+                .child(div().text_sm().text_color(muted_fg).child(crate::i18n::tr(
+                    lang,
+                    "正在加载图片对比…",
+                    "Loading image diff…",
+                )))
                 .into_any_element();
         }
         if let Some(err) = self.image_diff_error.clone() {
@@ -138,7 +138,10 @@ impl RepoView {
                 .justify_center()
                 .p_4()
                 .child(widgets::error_line(
-                    format!("加载图片对比失败：{err}"),
+                    format!(
+                        "{}: {err}",
+                        crate::i18n::tr(lang, "加载图片对比失败", "Failed to load image diff")
+                    ),
                     danger,
                 ))
                 .into_any_element();
@@ -148,12 +151,11 @@ impl RepoView {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child("未找到可预览的图片版本。"),
-                )
+                .child(div().text_sm().text_color(muted_fg).child(crate::i18n::tr(
+                    lang,
+                    "未找到可预览的图片版本。",
+                    "No previewable image version found.",
+                )))
                 .into_any_element();
         };
 
@@ -194,8 +196,12 @@ impl RepoView {
                         Button::new(format!("img-mode-sbs:{}", self.id)).outline()
                     }
                     .compact()
-                    .label("并排")
-                    .tooltip("左右并排对比修改前后的图片")
+                    .label(crate::i18n::tr(lang, "并排", "Side by Side"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "左右并排对比修改前后的图片",
+                        "Compare before and after images side by side",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = this.image_diff.as_mut() {
                             st.mode = ImageDiffMode::SideBySide;
@@ -210,8 +216,12 @@ impl RepoView {
                         Button::new(format!("img-mode-swipe:{}", self.id)).outline()
                     }
                     .compact()
-                    .label("卷帘")
-                    .tooltip("拖动珊瑚红竖线卷帘对比前后图片")
+                    .label(crate::i18n::tr(lang, "卷帘", "Swipe"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "拖动珊瑚红竖线卷帘对比前后图片",
+                        "Drag the vertical divider to wipe between before and after images",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = this.image_diff.as_mut() {
                             st.mode = ImageDiffMode::Swipe;

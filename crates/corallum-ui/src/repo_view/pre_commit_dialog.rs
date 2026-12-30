@@ -30,13 +30,14 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let entity = cx.entity();
+        let lang = AppState::language(cx);
         window.open_dialog(cx, move |dialog, _, _| {
             let report = report.clone();
             let entity_retry = entity.clone();
             let entity_skip = entity.clone();
             let msg_skip = message.clone();
             dialog
-                .title("提交前 Hook 未通过")
+                .title(crate::i18n::tr(lang, "提交前 Hook 未通过", "Pre-commit Hooks Failed"))
                 .width(px(580.))
                 .content(move |content, _, cx| {
                     let theme = cx.theme();
@@ -50,9 +51,17 @@ impl RepoView {
 
                     let mut col = v_flex().gap_2().w_full();
                     col = col.child(div().text_sm().child(if report.early_stopped {
-                        "检测到 Hook 失败/超时/中断，已立即终止其余运行中的 Hook 并阻止提交。"
+                        crate::i18n::tr(
+                            lang,
+                            "检测到 Hook 失败/超时/中断，已立即终止其余运行中的 Hook 并阻止提交。",
+                            "A hook failed, timed out, or was interrupted. Remaining hooks were stopped and commit was blocked.",
+                        )
                     } else {
-                        "提交前 Hook 未通过，已阻止本次提交。"
+                        crate::i18n::tr(
+                            lang,
+                            "提交前 Hook 未通过，已阻止本次提交。",
+                            "Pre-commit hooks failed. Commit was blocked.",
+                        )
                     }));
 
                     for res in &report.results {
@@ -150,15 +159,23 @@ impl RepoView {
                         .child(
                             Button::new("pc-fail-back")
                                 .outline()
-                                .label("返回编辑")
-                                .tooltip("关闭此弹窗并返回提交区继续修改文件")
+                                .label(crate::i18n::tr(lang, "返回编辑", "Back to Edit"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "关闭此弹窗并返回提交区继续修改文件",
+                                    "Close dialog and return to the commit composer",
+                                ))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             Button::new("pc-fail-retry")
                                 .outline()
-                                .label("重新检查")
-                                .tooltip("重新执行所有启用的 Pre-commit Hooks 检查")
+                                .label(crate::i18n::tr(lang, "重新检查", "Retry Hooks"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "重新执行所有启用的 Pre-commit Hooks 检查",
+                                    "Re-run all enabled pre-commit hooks",
+                                ))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     entity_retry.update(cx, |view, cx| {
@@ -169,8 +186,16 @@ impl RepoView {
                         .child(
                             Button::new("pc-fail-skip")
                                 .primary()
-                                .label("跳过 Hook 本次直接提交")
-                                .tooltip("忽略本次 Pre-commit 检查失败并直接完成提交")
+                                .label(crate::i18n::tr(
+                                    lang,
+                                    "跳过 Hook 本次直接提交",
+                                    "Skip Hooks & Commit",
+                                ))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "忽略本次 Pre-commit 检查失败并直接完成提交",
+                                    "Bypass failed hooks and commit this time",
+                                ))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     let msg = msg_skip.clone();

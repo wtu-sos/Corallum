@@ -82,6 +82,7 @@ impl MainShell {
     }
 
     pub(super) fn render_cross_search_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -103,11 +104,15 @@ impl MainShell {
                     .outline()
                     .compact()
                     .label(if self.cross_search_commits_mode {
-                        "模式：提交信息"
+                        crate::i18n::tr(lang, "模式：提交信息", "Mode: Commits")
                     } else {
-                        "模式：代码 (git grep)"
+                        crate::i18n::tr(lang, "模式：代码 (git grep)", "Mode: Code (git grep)")
                     })
-                    .tooltip("在跨仓库代码搜索（git grep）与提交信息搜索之间切换")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "在跨仓库代码搜索（git grep）与提交信息搜索之间切换",
+                        "Toggle between cross-repo code grep and commit message search",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.cross_search_commits_mode = !this.cross_search_commits_mode;
                         cx.notify();
@@ -118,17 +123,31 @@ impl MainShell {
                     .primary()
                     .compact()
                     .loading(self.cross_search_loading)
-                    .label("跨仓库搜索")
-                    .tooltip("在当前工作区的所有仓库中并行执行检索")
+                    .label(crate::i18n::tr(lang, "跨仓库搜索", "Search All"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "在当前工作区的所有仓库中并行执行检索",
+                        "Search all repositories in the active workspace in parallel",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| this.run_cross_repo_search(cx))),
             );
 
         let mut list = v_flex().w_full().gap_3().p_4();
         if self.cross_search_loading {
-            list = list.child(widgets::empty_hint("正在并行检索全部工作区仓库…", muted_fg));
+            list = list.child(widgets::empty_hint(
+                crate::i18n::tr(
+                    lang,
+                    "正在并行检索全部工作区仓库…",
+                    "Searching all workspace repositories…",
+                ),
+                muted_fg,
+            ));
         } else if self.cross_search_commits_mode {
             if self.cross_commit_results.is_empty() {
-                list = list.child(widgets::empty_hint("无匹配的跨仓库提交。", muted_fg));
+                list = list.child(widgets::empty_hint(
+                    crate::i18n::tr(lang, "无匹配的跨仓库提交。", "No matching commits found."),
+                    muted_fg,
+                ));
             }
             for group in &self.cross_commit_results {
                 let mut g = v_flex()
@@ -178,7 +197,11 @@ impl MainShell {
         } else {
             if self.cross_grep_results.is_empty() {
                 list = list.child(widgets::empty_hint(
-                    "输入关键字后点击“跨仓库搜索”。",
+                    crate::i18n::tr(
+                        lang,
+                        "输入关键字后点击“跨仓库搜索”。",
+                        "Enter a query and click \"Search All\".",
+                    ),
                     muted_fg,
                 ));
             }

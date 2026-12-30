@@ -75,6 +75,7 @@ impl RepoView {
     }
 
     pub(super) fn render_reflog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -115,10 +116,16 @@ impl RepoView {
         let count_label = if query.is_empty() && !(hide_noop && hidden_noop_count > 0) {
             format!("HEAD Reflog ({total_len})")
         } else if hide_noop && hidden_noop_count > 0 && query.is_empty() {
-            format!(
-                "HEAD Reflog ({}/{total_len} · 已过滤 {hidden_noop_count} 条 reset HEAD)",
-                filtered.len()
-            )
+            match lang {
+                corallum_workspace::AppLanguage::ZhCn => format!(
+                    "HEAD Reflog ({}/{total_len} · 已过滤 {hidden_noop_count} 条 reset HEAD)",
+                    filtered.len()
+                ),
+                corallum_workspace::AppLanguage::EnUs => format!(
+                    "HEAD Reflog ({}/{total_len} · {hidden_noop_count} reset HEAD hidden)",
+                    filtered.len()
+                ),
+            }
         } else {
             format!("HEAD Reflog ({}/{total_len})", filtered.len())
         };
@@ -145,8 +152,12 @@ impl RepoView {
                             Button::new(format!("reflog-hide-noop:{}", self.id)).outline()
                         }
                         .compact()
-                        .label("隐藏 reset HEAD")
-                        .tooltip("隐藏无变化的 reset: moving to HEAD 噪声记录")
+                        .label(crate::i18n::tr(lang, "隐藏 reset HEAD", "Hide reset HEAD"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "隐藏无变化的 reset: moving to HEAD 噪声记录",
+                            "Hide no-op reset: moving to HEAD noise entries",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.reflog_hide_noop_reset = !this.reflog_hide_noop_reset;
                             cx.notify();
@@ -157,8 +168,12 @@ impl RepoView {
                             .outline()
                             .compact()
                             .icon(widgets::btn_icon("icons/refresh-cw.svg"))
-                            .label("刷新 Reflog")
-                            .tooltip("重新读取 HEAD 的 Reflog 引用日志记录")
+                            .label(crate::i18n::tr(lang, "刷新 Reflog", "Refresh Reflog"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "重新读取 HEAD 的 Reflog 引用日志记录",
+                                "Reload HEAD reflog entries",
+                            ))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.load_reflog(cx);
                                 cx.notify();
@@ -181,8 +196,12 @@ impl RepoView {
                             Button::new(format!("reflog-clear-filter:{}", self.id))
                                 .ghost()
                                 .compact()
-                                .label("清空")
-                                .tooltip("清空 Reflog 搜索过滤词")
+                                .label(crate::i18n::tr(lang, "清空", "Clear"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "清空 Reflog 搜索过滤词",
+                                    "Clear Reflog search filter",
+                                ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.reflog_filter_input.update(cx, |state, cx| {
                                         state.set_value("", window, cx);
@@ -195,11 +214,24 @@ impl RepoView {
 
         let mut list = v_flex().w_full().gap_0().px_3().py_2();
         if self.reflog_loading {
-            list = list.child(widgets::empty_hint("正在读取 Reflog…", muted_fg));
+            list = list.child(widgets::empty_hint(
+                crate::i18n::tr(lang, "正在读取 Reflog…", "Loading Reflog…"),
+                muted_fg,
+            ));
         } else if self.reflog_entries.is_empty() {
-            list = list.child(widgets::empty_hint("暂无 Reflog 记录。", muted_fg));
+            list = list.child(widgets::empty_hint(
+                crate::i18n::tr(lang, "暂无 Reflog 记录。", "No Reflog entries yet."),
+                muted_fg,
+            ));
         } else if filtered.is_empty() {
-            list = list.child(widgets::empty_hint("没有匹配的 Reflog 记录。", muted_fg));
+            list = list.child(widgets::empty_hint(
+                crate::i18n::tr(
+                    lang,
+                    "没有匹配的 Reflog 记录。",
+                    "No matching Reflog entries.",
+                ),
+                muted_fg,
+            ));
         } else {
             let visible_count = filtered.len();
             let oids: Vec<String> = filtered.iter().map(|e| e.oid.clone()).collect();
@@ -346,17 +378,30 @@ impl RepoView {
                         let e_mix = entity.clone();
                         let e_hard = entity.clone();
 
-                        menu.item(PopupMenuItem::new("查看提交详情").on_click(move |_, _, cx| {
-                            let oid = o_view.clone();
-                            let sel = sel_view.clone();
-                            e_view.update(cx, |this, cx| {
-                                this.reflog_selected_selector = Some(sel);
-                                this.inspector_mode = InspectorMode::Details;
-                                this.select_commit(oid, cx);
-                                cx.notify();
-                            });
-                        }))
-                        .item(PopupMenuItem::new("从此处创建分支…").on_click(
+                        menu.item(
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "查看提交详情",
+                                "Inspect Commit",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                let oid = o_view.clone();
+                                let sel = sel_view.clone();
+                                e_view.update(cx, |this, cx| {
+                                    this.reflog_selected_selector = Some(sel);
+                                    this.inspector_mode = InspectorMode::Details;
+                                    this.select_commit(oid, cx);
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "从此处创建分支…",
+                                "Create Branch Here…",
+                            ))
+                            .on_click(
                             move |_, window, cx| {
                                 let entity = e_br.clone();
                                 let oid = o_br.clone();
@@ -495,21 +540,39 @@ impl RepoView {
                             },
                         ))
                         .separator()
-                        .item(PopupMenuItem::new("复制完整 SHA").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(o_copy_sha.clone()));
-                        }))
                         .item(
-                            PopupMenuItem::new(format!("复制选择器 ({sel_copy})")).on_click(
-                                move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        sel_copy.clone(),
-                                    ));
-                                },
-                            ),
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "复制完整 SHA",
+                                "Copy Full SHA",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    o_copy_sha.clone(),
+                                ));
+                            }),
                         )
-                        .item(PopupMenuItem::new("复制操作信息").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(msg_copy.clone()));
-                        }))
+                        .item(
+                            PopupMenuItem::new(format!(
+                                "{} ({sel_copy})",
+                                crate::i18n::tr(lang, "复制选择器", "Copy Selector")
+                            ))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    sel_copy.clone(),
+                                ));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "复制操作信息",
+                                "Copy Reflog Message",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(msg_copy.clone()));
+                            }),
+                        )
                     })
                     .child(rail)
                     .child(

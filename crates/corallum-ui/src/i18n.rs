@@ -13,6 +13,18 @@ pub fn t(lang: AppLanguage, key: &str) -> &'static str {
     }
 }
 
+/// Inline bilingual selector for UI labels, hints, menus, dialogs, and tooltips.
+///
+/// Using `tr` keeps both languages side-by-side at the call site without
+/// risking silent missing-key fallbacks.
+#[inline]
+pub fn tr(lang: AppLanguage, zh: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        AppLanguage::ZhCn => zh,
+        AppLanguage::EnUs => en,
+    }
+}
+
 fn zh_cn(key: &str) -> Option<&'static str> {
     Some(match key {
         "app.badge" => "M2 工作区",
