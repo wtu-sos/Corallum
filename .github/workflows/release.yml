@@ -54,7 +54,20 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb1-dev libvulkan-dev pkg-config
+          sudo apt-get install -y \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libvulkan-dev \
+            pkg-config
       - name: Run tests
         run: cargo test --workspace
       - name: Build release binary
@@ -68,10 +81,10 @@ jobs:
           ./installer/windows/package-portable.ps1 -Version $ver -ReleaseBaseUrl $baseUrl
       - name: Package macOS Bundle
         if: runner.os == 'macOS'
-        run: ./installer/macos/bundle.sh "${{ needs.validate.outputs.version }}"
+        run: bash installer/macos/bundle.sh "${{ needs.validate.outputs.version }}"
       - name: Package Linux Tarball
         if: runner.os == 'Linux'
-        run: ./installer/linux/package.sh "${{ needs.validate.outputs.version }}"
+        run: bash installer/linux/package.sh "${{ needs.validate.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: corallum-${{ matrix.target }}

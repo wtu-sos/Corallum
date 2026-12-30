@@ -120,20 +120,16 @@
 
 ---
 
-## M4：插件体系与周边生态（Post-1.0）
+## M4：插件体系与跨平台分发（✅ 已完成）
 
-**目标**：补齐原 Git Extensions 无法直接迁移的插件生态与 IDE 联动体验，并按需扩展跨平台发行。
+**目标**：交付双运行时插件宿主、自动更新通道与跨平台分发脚本 / Release CI（托管平台 PR/CI 与 VS Code 扩展不在本里程碑范围内）。
 
 ### 核心交付项
 
-- **插件宿主体系**：
-  - 基于 M1–M3 预留的 Command Registry / Event Bus / Contribution Points，接入 `wasmtime` WASM 沙箱插件与外部进程插件（JSON-RPC over stdio）。
-- **代码托管平台集成**：
-  - GitHub / GitLab / Gerrit / Bitbucket 轻量集成（优先复用 `gh` CLI 或 REST API）：在提交/分支旁显示 PR/MR 与 CI 状态徽标、一键创建/跳转 PR。
-- **IDE 协同扩展**：
-  - 配套 VS Code 扩展（TypeScript）：一键在 Corallum 中打开当前仓库、定位当前文件历史或当前行 Blame。
-- **跨平台与分发**：
-  - Windows 安装包（MSI / NSIS / Winget manifest）与自动更新通道；按需求补齐 macOS / Linux 的 `corallum-platform` 实现与打包。
+- **插件宿主体系（已完成）**：
+  - 基于 M1–M3 预留的 Command Registry / Event Bus / Contribution Points，接入 `wasmi` WASM 沙箱插件与外部进程插件（JSON-RPC 2.0 over stdio）。
+- **跨平台与分发（已完成）**：
+  - Windows 安装包（Portable / NSIS / WiX / Winget manifest）与自动更新通道；补齐 macOS / Linux 的 `corallum-platform` 实现、打包脚本与 GitHub Release CI。
 
 ---
 

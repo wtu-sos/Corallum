@@ -8,7 +8,7 @@
 
 ## 功能特性
 
-当前已完成 **M0–M4 主体里程碑** 与 **Pre-commit Hooks** 工作流，可作为 Windows 日常主力桌面 Git 客户端（同时预留 macOS / Linux 跨平台构建与打包脚本）：
+当前已完成 **M0–M4 全部里程碑** 与 **Pre-commit Hooks** 工作流，可作为 Windows 日常主力桌面 Git 客户端（同时预留 macOS / Linux 跨平台构建与打包脚本）：
 
 - **提交图与分支筛选**：`gix` 惰性 `ByCommitTime` 分页 revwalk（首屏 200 条 + 后台自动补齐至 1,200 条，向下滚动续载）+ 自绘泳道提交图（多分支自适应压缩与裁剪）、虚拟滚动、Fork 风格树形侧栏（Pin / Only / 隐藏过滤）、提交右键上下文菜单、搜索过滤（提交信息 / 作者 / 路径 / Ref 范围）
 - **Diff 查看器与代码审查**：Unified / Side-by-Side 切换、`syntect` 语法高亮、Hunk 与行级暂存/取消暂存/丢弃、大文件截断保护、跨重命名文件历史（`--follow -M`）、可下钻 Blame、提交文件树浏览与 **递归搜索过滤**（大小写不敏感、防抖、目录作用域隔离）
@@ -25,7 +25,7 @@
 | M1 日常主力 MVP | ✅ 已完成 | 单仓库日常高频工作流 + 多标签/多窗口多仓库基础 |
 | M2 Workspace 完整版 + 进阶 Git | ✅ 已完成 | 命名 Workspace 与 Repositories 面板、命令面板、行/Hunk 级暂存、Merge/Rebase/Cherry-pick/Revert/Reset、外部合并工具、Blame/文件历史、文件树与 i18n |
 | M3 旗舰自研模块 | ✅ 已完成 | 内置三方冲突解决器、可视化交互式 Rebase、Workspace 批量操作与跨仓库搜索、Bisect、Git Flow、LFS、GPG/SSH 签名、资源管理器右键集成、Pre-commit Hooks |
-| M4 插件与生态 | 🚧 核心已完成 | WASM/外部进程插件宿主、更新检查、跨平台层与打包/Release CI（托管平台 PR/CI 与 VS Code 扩展后续规划） |
+| M4 插件与分发 | ✅ 已完成 | WASM/外部进程插件宿主、更新检查、跨平台层与打包/Release CI |
 
 ## 系统架构
 
@@ -123,7 +123,7 @@ Workflow 会自动校验 tag 与 `Cargo.toml` 版本一致，完成 Windows / ma
 | [docs/m1-verification-notes.md](docs/m1-verification-notes.md) | M1 静态检查、自动化测试与 Windows 11 GUI 端到端实测记录 |
 | [docs/m2-verification-notes.md](docs/m2-verification-notes.md) | M2 Workspace 与进阶 Git 实测记录 |
 | [docs/m3-verification-notes.md](docs/m3-verification-notes.md) | M3 旗舰模块与协作功能实测记录 |
-| [docs/m4-verification-notes.md](docs/m4-verification-notes.md) | M4 插件生态、打包脚本与 Release CI 实测记录 |
+| [docs/m4-verification-notes.md](docs/m4-verification-notes.md) | M4 插件、打包脚本与 Release CI 实测记录 |
 | [docs/pre-commit-hooks-verification.md](docs/pre-commit-hooks-verification.md) | Pre-commit Hooks 工作流实测记录 |
 
 ## 许可证
