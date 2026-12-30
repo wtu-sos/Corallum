@@ -680,15 +680,27 @@ impl CliRunner {
             child.wait().ok()
         };
 
-        let stdout_bytes = stdout_handle
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        let stderr_bytes = stderr_handle
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        if let Some(handle) = stdin_handle {
-            let _ = handle.join();
-        }
+        // When cancelled, do not block indefinitely joining pipe reader threads:
+        // grandchildren (e.g. MSYS2 `sh`/`sleep`, ssh, hooks) on Windows/POSIX may
+        // keep inherited pipe handles open after `git` exits, stalling cancellation
+        // until the grandchild finishes on its own.
+        let (stdout_bytes, stderr_bytes) = if cancelled {
+            drop(stdout_handle);
+            drop(stderr_handle);
+            drop(stdin_handle);
+            (Vec::new(), Vec::new())
+        } else {
+            let stdout_bytes = stdout_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr_bytes = stderr_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            if let Some(handle) = stdin_handle {
+                let _ = handle.join();
+            }
+            (stdout_bytes, stderr_bytes)
+        };
         let stdout = bytes_to_lossy_string(stdout_bytes);
         let stderr = bytes_to_lossy_string(stderr_bytes);
         let exit_code = exit_status.and_then(|status| status.code());
@@ -738,7 +750,27 @@ impl CliRunner {
         self.push_record(record);
 
         if cancelled {
+            crate::perf_log::app_warn(
+                "git",
+                format!(
+                    "cancelled git {args_preview} | repo={repo_label} duration={duration_ms}ms"
+                ),
+            );
             return Err(CliError::Cancelled { args });
+        }
+        if exit_code != Some(0) {
+            let err_summary = summarize(&stderr);
+            crate::perf_log::app_error(
+                "git",
+                format!(
+                    "failed git {args_preview} | repo={repo_label} exit={exit_code:?} duration={duration_ms}ms stderr={err_summary}"
+                ),
+            );
+        } else if request.mode == CommandMode::Write {
+            crate::perf_log::app_info(
+                "git",
+                format!("ok git {args_preview} | repo={repo_label} duration={duration_ms}ms"),
+            );
         }
 
         match exit_code {
