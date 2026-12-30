@@ -234,13 +234,13 @@ pub fn dispatch_event(
                 out
             })
             .await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             for (can_notify, res) in results {
                 if let Some(msg) = res.notify
                     && can_notify
                     && let Some(ref v) = view
                 {
-                    let _ = v.update(cx, |repo_view, cx| {
+                    v.update(cx, |repo_view, cx| {
                         repo_view.notice = Some((msg.clone(), false));
                         cx.notify();
                     });
@@ -249,7 +249,7 @@ pub fn dispatch_event(
                     match effect {
                         PluginEffect::Notify { message, is_error } => {
                             if can_notify && let Some(ref v) = view {
-                                let _ = v.update(cx, |repo_view, cx| {
+                                v.update(cx, |repo_view, cx| {
                                     repo_view.notice = Some((message.clone(), is_error));
                                     cx.notify();
                                 });
@@ -265,7 +265,7 @@ pub fn dispatch_event(
                         }
                         PluginEffect::RefreshRepo => {
                             if let Some(ref v) = view {
-                                let _ = v.update(cx, |repo_view, cx| {
+                                v.update(cx, |repo_view, cx| {
                                     repo_view
                                         .repo
                                         .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));

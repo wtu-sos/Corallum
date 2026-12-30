@@ -6,6 +6,7 @@ use corallum_workspace::{
     AppLanguage, CustomScript, PreCommitHook, ThemePreset, ToolSetting, UpdateChannel,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -1014,63 +1015,11 @@ impl MainShell {
                                 .on_click(move |_, window, cx| {
                                     let e_in = e_add_h.clone();
                                     window.close_dialog(cx);
-                                    dialogs::prompt_input_dialog(
-                                        window,
-                                        cx,
-                                        "添加提交前 Hook",
-                                        "格式：名称 | 命令或 .py 路径 | 参数（可选）| 超时秒数（默认 10）",
-                                        "示例：检查提交 | scripts/check.py | | 10",
-                                        None,
-                                        i18n::t(lang, "common.create"),
-                                        false,
-                                        move |raw, window, cx| {
-                                            let parts: Vec<&str> =
-                                                raw.splitn(4, '|').map(str::trim).collect();
-                                            if parts.len() >= 2
-                                                && !parts[0].is_empty()
-                                                && !parts[1].is_empty()
-                                            {
-                                                let args = parts
-                                                    .get(2)
-                                                    .map(|s| {
-                                                        s.split_whitespace()
-                                                            .map(str::to_string)
-                                                            .collect()
-                                                    })
-                                                    .unwrap_or_default();
-                                                let timeout_secs = parts
-                                                    .get(3)
-                                                    .and_then(|s| s.parse::<u64>().ok())
-                                                    .unwrap_or(10)
-                                                    .max(1);
-                                                let hook = PreCommitHook {
-                                                    id: uuid::Uuid::new_v4()
-                                                        .simple()
-                                                        .to_string()[..8]
-                                                        .to_string(),
-                                                    name: parts[0].to_string(),
-                                                    command: parts[1].to_string(),
-                                                    args,
-                                                    timeout_secs,
-                                                    enabled: true,
-                                                };
-                                                let state = cx.global_mut::<AppState>();
-                                                state
-                                                    .config
-                                                    .config_mut()
-                                                    .pre_commit_hooks
-                                                    .push(hook);
-                                                let _ = state.config.save();
-                                            }
-                                            let e_reopen = e_in.clone();
-                                            window.defer(cx, move |window, cx| {
-                                                e_reopen.update(cx, |shell, cx| {
-                                                    shell.open_settings_dialog(window, cx);
-                                                    cx.notify();
-                                                });
-                                            });
-                                        },
-                                    );
+                                    window.defer(cx, move |window, cx| {
+                                        e_in.update(cx, |shell, cx| {
+                                            shell.open_add_pre_commit_hook_dialog(window, cx);
+                                        });
+                                    });
                                 }),
                         );
                         h_col = h_col.child(h_header);
@@ -1193,6 +1142,363 @@ impl MainShell {
                                 .label(i18n::t(initial_lang, "common.close"))
                                 .tooltip("关闭设置对话框")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .into_any_element(),
+                )
+        });
+    }
+
+    /// Open a structured multi-field modal dialog to add a Pre-commit Hook.
+    pub(super) fn open_add_pre_commit_hook_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = AppState::language(cx);
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(
+                lang,
+                "例如：检查提交规范",
+                "e.g. Check commit",
+            ))
+        });
+        let cmd_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(
+                lang,
+                "例如：scripts/check.py 或 cargo",
+                "e.g. scripts/check.py or cargo",
+            ))
+        });
+        let args_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(
+                lang,
+                "可选，空格分隔（例如：--strict --fix）",
+                "Optional, space-separated (e.g. --strict)",
+            ))
+        });
+        let timeout_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("10")
+                .default_value("10")
+        });
+        let enabled_state = cx.new(|_| true);
+        let error_state: Entity<Option<String>> = cx.new(|_| None);
+        let shell_entity = cx.entity().clone();
+
+        let title = i18n::tr(lang, "添加提交前 Hook", "Add Pre-commit Hook");
+        window.open_dialog(cx, move |dialog, _, _| {
+            let name_c = name_input.clone();
+            let cmd_c = cmd_input.clone();
+            let args_c = args_input.clone();
+            let timeout_c = timeout_input.clone();
+            let enabled_c = enabled_state.clone();
+            let err_c = error_state.clone();
+
+            let name_ok = name_input.clone();
+            let cmd_ok = cmd_input.clone();
+            let args_ok = args_input.clone();
+            let timeout_ok = timeout_input.clone();
+            let enabled_ok = enabled_state.clone();
+            let err_ok = error_state.clone();
+            let shell_ok = shell_entity.clone();
+            let shell_cancel = shell_entity.clone();
+
+            dialog
+                .title(title)
+                .width(px(500.))
+                .content(move |content, _, cx| {
+                    let muted_fg = cx.theme().muted_foreground;
+                    let fg = cx.theme().foreground;
+                    let border = cx.theme().border;
+                    let primary = cx.theme().primary;
+                    let primary_fg = cx.theme().primary_foreground;
+                    let danger = cx.theme().danger;
+                    let enabled = *enabled_c.read(cx);
+                    let err_msg = err_c.read(cx).clone();
+                    let cmd_browse = cmd_c.clone();
+                    let enabled_toggle = enabled_c.clone();
+
+                    content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(i18n::tr(lang, "名称 *", "Name *")),
+                                    )
+                                    .child(Input::new(&name_c)),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(i18n::tr(
+                                                lang,
+                                                "命令或脚本路径 *（.py 自动使用 Python 执行）",
+                                                "Command or Script Path * (.py auto-uses Python)",
+                                            )),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(Input::new(&cmd_c)),
+                                            )
+                                            .child(
+                                                Button::new("hook-browse-cmd")
+                                                    .outline()
+                                                    .label(i18n::tr(lang, "浏览…", "Browse…"))
+                                                    .on_click(move |_, window, cx| {
+                                                        let receiver = cx.prompt_for_paths(
+                                                            PathPromptOptions {
+                                                                files: true,
+                                                                directories: false,
+                                                                multiple: false,
+                                                                prompt: Some(
+                                                                    i18n::tr(
+                                                                        lang,
+                                                                        "选择 Hook 脚本或可执行文件",
+                                                                        "Select Hook script or executable",
+                                                                    )
+                                                                    .into(),
+                                                                ),
+                                                            },
+                                                        );
+                                                        let input = cmd_browse.clone();
+                                                        window
+                                                            .spawn(cx, async move |cx| {
+                                                                if let Ok(Ok(Some(paths))) =
+                                                                    receiver.await
+                                                                    && let Some(path) =
+                                                                        paths.into_iter().next()
+                                                                {
+                                                                    let text = path
+                                                                        .display()
+                                                                        .to_string();
+                                                                    let _ = cx.update(
+                                                                        |window, cx| {
+                                                                            input.update(
+                                                                                cx,
+                                                                                |state, cx| {
+                                                                                    state.set_value(
+                                                                                        text.as_str(),
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            })
+                                                            .detach();
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(i18n::tr(
+                                                lang,
+                                                "参数（可选，空格分隔）",
+                                                "Arguments (optional, space-separated)",
+                                            )),
+                                    )
+                                    .child(Input::new(&args_c)),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_4()
+                                    .items_end()
+                                    .child(
+                                        v_flex()
+                                            .w(px(140.))
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(fg)
+                                                    .child(i18n::tr(
+                                                        lang,
+                                                        "超时秒数",
+                                                        "Timeout (seconds)",
+                                                    )),
+                                            )
+                                            .child(Input::new(&timeout_c)),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("hook-enabled-toggle")
+                                            .pb_1p5()
+                                            .gap_2()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .on_click(move |_, window, cx| {
+                                                enabled_toggle.update(cx, |v, cx| {
+                                                    *v = !*v;
+                                                    cx.notify();
+                                                });
+                                                window.refresh();
+                                            })
+                                            .child(
+                                                div()
+                                                    .w(px(14.))
+                                                    .h(px(14.))
+                                                    .rounded_sm()
+                                                    .border_1()
+                                                    .border_color(if enabled {
+                                                        primary
+                                                    } else {
+                                                        border
+                                                    })
+                                                    .bg(if enabled {
+                                                        primary
+                                                    } else {
+                                                        Hsla::transparent_black()
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_xs()
+                                                    .text_color(primary_fg)
+                                                    .child(if enabled { "✓" } else { "" }),
+                                            )
+                                            .child(
+                                                div().text_xs().text_color(muted_fg).child(
+                                                    i18n::tr(lang, "启用此 Hook", "Enable Hook"),
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .when_some(err_msg, |v, msg| {
+                                v.child(div().text_xs().text_color(danger).child(msg))
+                            }),
+                    )
+                })
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("hook-add-cancel")
+                                .outline()
+                                .label(i18n::t(lang, "common.cancel"))
+                                .on_click(move |_, window, cx| {
+                                    let sh = shell_cancel.clone();
+                                    window.close_dialog(cx);
+                                    window.defer(cx, move |window, cx| {
+                                        sh.update(cx, |shell, cx| {
+                                            shell.open_settings_dialog(window, cx);
+                                        });
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("hook-add-create")
+                                .primary()
+                                .label(i18n::t(lang, "common.create"))
+                                .on_click(move |_, window, cx| {
+                                    let name = name_ok.read(cx).value().trim().to_string();
+                                    let command = cmd_ok.read(cx).value().trim().to_string();
+                                    let args_raw = args_ok.read(cx).value().trim().to_string();
+                                    let timeout_raw =
+                                        timeout_ok.read(cx).value().trim().to_string();
+                                    let enabled = *enabled_ok.read(cx);
+
+                                    if name.is_empty() || command.is_empty() {
+                                        err_ok.update(cx, |e, cx| {
+                                            *e = Some(
+                                                i18n::tr(
+                                                    lang,
+                                                    "请填写“名称”和“命令或脚本路径”。",
+                                                    "Please fill in both Name and Command/Script Path.",
+                                                )
+                                                .to_string(),
+                                            );
+                                            cx.notify();
+                                        });
+                                        window.refresh();
+                                        return;
+                                    }
+                                    let timeout_secs = if timeout_raw.is_empty() {
+                                        10
+                                    } else {
+                                        match timeout_raw.parse::<u64>() {
+                                            Ok(n) if n >= 1 => n,
+                                            _ => {
+                                                err_ok.update(cx, |e, cx| {
+                                                    *e = Some(
+                                                        i18n::tr(
+                                                            lang,
+                                                            "超时秒数必须是大于等于 1 的整数。",
+                                                            "Timeout must be an integer >= 1.",
+                                                        )
+                                                        .to_string(),
+                                                    );
+                                                    cx.notify();
+                                                });
+                                                window.refresh();
+                                                return;
+                                            }
+                                        }
+                                    };
+                                    let args = if args_raw.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        args_raw
+                                            .split_whitespace()
+                                            .map(str::to_string)
+                                            .collect()
+                                    };
+                                    let hook = PreCommitHook {
+                                        id: uuid::Uuid::new_v4().simple().to_string()[..8]
+                                            .to_string(),
+                                        name,
+                                        command,
+                                        args,
+                                        timeout_secs,
+                                        enabled,
+                                    };
+                                    let state = cx.global_mut::<AppState>();
+                                    state.config.config_mut().pre_commit_hooks.push(hook);
+                                    let _ = state.config.save();
+
+                                    let sh = shell_ok.clone();
+                                    window.close_dialog(cx);
+                                    window.defer(cx, move |window, cx| {
+                                        sh.update(cx, |shell, cx| {
+                                            shell.open_settings_dialog(window, cx);
+                                            cx.notify();
+                                        });
+                                    });
+                                }),
                         )
                         .into_any_element(),
                 )
