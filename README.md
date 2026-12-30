@@ -2,129 +2,82 @@
 
 <img src="assets/icon.svg" alt="Corallum icon" width="120" align="right">
 
-> 基于 **Rust + GPUI + gix (gitoxide) + git CLI** 构建的现代原生桌面 Git 客户端 —— Windows 优先，提供多仓库与 Workspace 体验。
+> 轻量、快速、无付费墙的现代原生桌面 Git 客户端 —— 专注于大仓库流畅体验与多仓库协同（Workspace）。
 
-**Corallum** 源自拉丁语，意为“珊瑚群体 / 珊瑚骨骼”。珊瑚靠出芽分枝长成群体：每一枝都是一次分叉（branch），整片珊瑚群则是多仓库协同（Workspace）。Corallum 希望在保持原生级启动与渲染性能的前提下，覆盖 **Git Extensions ~95% 的 Git 能力**，并提供超越 **Fork** 的多仓库与 Workspace 体验。
+**Corallum** 源自拉丁语，意为“珊瑚群体”。珊瑚靠分枝生长成群：每一枝是一次 `branch`，整片珊瑚群则是多仓库协同的 **Workspace**。它结合了极简瑞士风格（Swiss Coral）界面、日常高频工作流与进阶 Git 能力，开源免费（Apache-2.0）。
 
-## 功能特性
+## 核心功能
 
-当前已完成 **M0–M4 全部里程碑** 与 **Pre-commit Hooks** 工作流，可作为 Windows 日常主力桌面 Git 客户端（同时预留 macOS / Linux 跨平台构建与打包脚本）：
+### 历史浏览与提交图
+- **流畅提交图**：打开大仓库即可快速浏览首屏历史，支持向下滚动持续加载；多分支泳道自适应压缩，避免遮挡提交标题。
+- **Fork 风格分支侧栏**：支持文件夹树形分组、搜索过滤、分支置顶（Pin）、仅看某分支（Only）和显示/隐藏切换，以及完整的右键菜单操作。
+- **快速定位与筛选**：支持按提交信息、作者、路径与范围筛选；按 `Ctrl+F` 聚焦搜索，直接输入 7–40 位 SHA 即可跳转；分支/标签右键支持一键 **跳转到最新提交**。
+- **Reflog 时序视图**：默认隐藏无变化的 `reset: moving to HEAD` 噪声记录，用时间轨与操作类型徽标清晰展示 `HEAD` 的状态流转，方便安全找回误删分支或误重置提交。
+- **跨重命名历史与 Blame**：查看单个文件的跨重命名演进历史，或逐行 Blame 并向父提交继续追溯。
+- **提交文件树**：无需切分支即可浏览任意历史提交的目录与文件内容，支持**递归搜索过滤**与文件快照另存为。
+- **仓库统计**：一键查看贡献者排行、按月提交趋势与 24 小时活跃分布。
 
-- **提交图与分支筛选**：`gix` 惰性 `ByCommitTime` 分页 revwalk（首屏 200 条 + 后台自动补齐至 1,200 条，向下滚动续载）+ 自绘泳道提交图（多分支自适应压缩与裁剪）、虚拟滚动、Fork 风格树形侧栏（Pin / Only / 隐藏过滤）、提交右键上下文菜单、搜索过滤（提交信息 / 作者 / 路径 / Ref 范围）
-- **Diff 查看器与代码审查**：Unified / Side-by-Side 切换、`syntect` 语法高亮、Hunk 与行级暂存/取消暂存/丢弃、大文件截断保护、跨重命名文件历史（`--follow -M`）、可下钻 Blame、提交文件树浏览与 **递归搜索过滤**（大小写不敏感、防抖、目录作用域隔离）
-- **工作区变更与提交**：Staged / Unstaged / Untracked 分区、Commit / Amend、GPG/SSH 签名开关（`-S`）、最近提交信息复用、并行 **Pre-commit Hooks** 检查与失败重试/跳过
-- **进阶与旗舰 Git 能力**：命名 Workspace（标签页跟随当前工作区切换）与 `.gitworkspace` 导入/导出、命令面板（`Ctrl+P`）、批量 Fetch/Pull 仪表盘与跨仓库并行搜索、内置三方冲突解决器、可视化交互式 Rebase、Bisect、Git Flow、Git LFS、Reflog、仓库统计、Patch / Archive 导入导出、自定义脚本与中英双语（i18n）
-- **插件与更新**：`corallum-plugin` 双运行时宿主（`wasmi` WASM 沙箱 + JSON-RPC 2.0 外部进程插件，含权限白名单与 Fuel 限流）、免打扰更新检查（`Stable` / `Beta` / `Disabled`）、Windows 资源管理器免提权右键菜单（HKCU）
-- **体验与性能**：深色 / 浅色主题、常驻细滚动条、所有按钮悬停 10 秒显示功能说明 Tooltip、可折叠命令日志面板、双通道 `notify` 文件监听与失焦事件合并、大仓库对象缓存与按需刷新
+### Diff 查看、暂存与提交
+- **代码 Diff**：支持 Unified / Split 双栏切换、语法高亮、**词级（Inline / Word）改动高亮**、大文件保护与外部 Diff 工具联动。
+- **图片 Diff**：支持 PNG / JPG / GIF / WebP / BMP / ICO / SVG 的**并排对比**与可拖动**卷帘（Swipe）对比**，附带棋盘格透明背景、像素尺寸与体积变化。
+- **灵活暂存**：支持文件列表/目录树视图、双击快速暂存/取消暂存、`Ctrl+Click` 多选批量操作，以及 **Hunk 级与单行级** 暂存/取消暂存/丢弃。
+- **提交与检查**：支持 Amend、GPG/SSH 提交签名、历史提交信息一键复用，以及并行的 **Pre-commit Hooks** 提交前检查（失败时可返回编辑、重试或跳过本次提交）。
 
-里程碑总览（详见 [开发路线图](docs/roadmap.md)）：
+### 进阶 Git 操作
+- **Fixup! / Autosquash 快捷流**：提交右键菜单支持一键创建 `fixup!` 提交、执行 Fixup 并 Autosquash，以及对既有 `fixup!` / `squash!` 提交一键折叠。
+- **一键撤销（`Ctrl+Z`）**：在本次会话内记录可逆操作（提交、Amend、Reset、切换分支、删除本地分支、创建 Stash、双击暂存/取消暂存），一键撤销且不抢占输入框的文字撤销。
+- **内置三方冲突解决器**：提供 Ours / Base / Theirs 三方对比与合并结果编辑，也支持调用外部合并工具。
+- **可视化交互式 Rebase**：直观调整提交顺序与操作动作（pick / reword / edit / squash / fixup / drop），并可插入断点。
+- **完整日常工具箱**：Bisect 二分排查向导、Git Flow 工作流、Git LFS 状态/追踪/文件锁、子模块浏览与更新、Patch 导入导出与 Zip 归档导出。
+- **浏览器快捷跳转**：识别 GitHub / GitLab / Gitee / Bitbucket 远程地址后，右键可直接在浏览器打开提交、分支或创建 PR / MR。
 
-| 里程碑 | 状态 | 内容概要 |
-|--------|------|----------|
-| M0 技术验证与工程底座 | ✅ 已完成 | GPUI Windows 冒烟、`CliRunner` 原型、`gix` 基准、Cargo Workspace 脚手架 |
-| M1 日常主力 MVP | ✅ 已完成 | 单仓库日常高频工作流 + 多标签/多窗口多仓库基础 |
-| M2 Workspace 完整版 + 进阶 Git | ✅ 已完成 | 命名 Workspace 与 Repositories 面板、命令面板、行/Hunk 级暂存、Merge/Rebase/Cherry-pick/Revert/Reset、外部合并工具、Blame/文件历史、文件树与 i18n |
-| M3 旗舰自研模块 | ✅ 已完成 | 内置三方冲突解决器、可视化交互式 Rebase、Workspace 批量操作与跨仓库搜索、Bisect、Git Flow、LFS、GPG/SSH 签名、资源管理器右键集成、Pre-commit Hooks |
-| M4 插件与分发 | ✅ 已完成 | WASM/外部进程插件宿主、更新检查、跨平台层与打包/Release CI |
+### 多仓库与 Workspace
+- **命名工作区**：按项目或环境组织多个仓库，顶部仓库标签页自动跟随当前工作区切换；支持 `.gitworkspace` 文件导入/导出。
+- **工作区仪表盘**：集中查看所有仓库的分支、未提交变更、落后/领先与冲突状态，支持批量 **Fetch / Pull** 及一键重试失败项。
+- **跨仓库并行搜索**：同时在当前工作区所有仓库中检索代码或提交信息。
+- **仓库管理**：集中管理最近仓库（搜索、置顶、排序、清理失效路径），支持打开、初始化、带进度与取消的 Clone，以及多窗口打开。
 
-## 系统架构
+### 扩展性与桌面体验
+- **插件系统**：内置插件管理与安全沙箱，支持命令面板、工具栏、提交/分支/文件右键菜单及自定义 **Inspector 标签页**；仓库自带 `theme-switcher`、`commit-template`、`release-notes`、`branch-lint`、`large-file-audit` 等示例插件（详见 [插件说明](plugins/README.md)）。
+- **自定义脚本**：在设置中配置常用脚本，随时从命令面板（`Ctrl+P`）快速执行。
+- **界面与可用性**：浅色 / 深色双主题、中英双语（`zh-CN` / `en-US`）、常驻细滚动条、按钮悬停 10 秒功能提示、Windows 资源管理器免提权右键菜单（在 Corallum 中打开）、可折叠命令日志面板，以及免打扰的新版本检查。
 
-核心原则：**读走 `gix` 提速，写与复杂语义走 `git CLI` 兜底**；核心层与 UI 严格解耦；每仓库状态隔离 + 写操作串行化；Windows 优先、平台差异收敛于 `corallum-platform`。
+## 下载与使用
 
-```text
-Corallum/
-├── crates/
-│   ├── corallum-platform/   # 平台抽象（Windows/macOS/Linux 路径、进程、外部工具、终端/资源管理器集成）
-│   ├── corallum-core/       # Git 领域模型、gix 只读引擎、CliRunner、Diff/Patch、提交图、文件树搜索与 perf_log
-│   ├── corallum-workspace/  # Workspace 模型、Recent、.gitworkspace、文件监听、跨仓库搜索、更新检查与 Hooks
-│   ├── corallum-plugin/     # 独立双运行时插件宿主（wasmi WASM 沙箱 + JSON-RPC 2.0 外部进程）
-│   ├── corallum-ui/         # GPUI + gpui-component 视图、Entity 状态、Fork 风格侧栏与自绘组件
-│   └── corallum-app/        # 二进制入口（GUI 启动与命令行参数处理）
-├── .github/workflows/       # 三端自动构建、打包与 GitHub Release 发布工作流
-├── installer/               # Windows (Portable / NSIS / WiX / Winget)、macOS (.dmg)、Linux (.tar.gz) 打包脚本
-├── assets/                  # 应用图标（SVG 源文件、多尺寸 PNG、Windows ICO）
-├── docs/                    # 架构、可行性、技术深潜、路线图与实测记录
-├── openspec/                # 规格驱动（spec-driven）变更与规格文档
-└── Cargo.toml               # Cargo Workspace 根
-```
+1. 前往 [GitHub Releases](https://github.com/wtu-sos/Corallum/releases) 下载最新版 Windows 便携包（`corallum-*-x86_64-windows-portable.zip`）。
+2. 解压后直接运行 `corallum.exe`（需本机已安装 Git 并加入 `PATH`）。
+3. 可选在命令行中传入仓库路径直接打开：
+   ```powershell
+   .\corallum.exe D:\path\to\repo
+   ```
 
-依赖方向严格单向无环：`corallum-app → corallum-ui / corallum-workspace / corallum-plugin → corallum-core / corallum-platform`；`corallum-core`、`corallum-workspace`、`corallum-plugin`、`corallum-platform` 均不依赖 `gpui`，可在无 GUI 环境下用 `cargo test` 完整测试。
+## 常用快捷键
 
-## 快速开始
+| 快捷键 | 功能 |
+|--------|------|
+| `Ctrl+P` / `Ctrl+Shift+P` | 打开命令面板（快速切仓库、分支、工作区、执行脚本与插件） |
+| `Ctrl+F` | 聚焦当前视图搜索框（提交图 / Reflog / 文件树） |
+| `Ctrl+Z` | 撤销上次可逆 Git 操作（焦点不在文本输入框时） |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换下一个 / 上一个仓库标签页 |
+| `Alt+1` – `Alt+9` | 直接切换到第 1–9 个仓库标签页 |
+| `Esc` | 关闭当前弹层或命令面板 |
 
-### 环境要求
+## 从源码构建（开发者）
 
-- Windows 11（首发平台，macOS / Linux 为核心跨平台预留）
-- Rust 1.100+（Edition 2024）与 MSVC 构建工具
-- Git 2.56+（需在 `PATH` 中，写操作与复杂语义均以本机 `git.exe` 为权威）
-
-### 构建与运行
-
-```powershell
-# 构建
-cargo build -p corallum-app
-
-# 运行（可选传入仓库路径）
-cargo run -p corallum-app -- D:\path\to\repo
-# 或直接运行二进制
-.\target\debug\corallum.exe [REPOSITORY_PATH]
-
-# 查看命令行帮助
-.\target\debug\corallum.exe --help
-```
-
-命令行用法：
-
-```text
-corallum [REPOSITORY_PATH]
-corallum --git-editor-ipc <endpoint> --kind sequence|commit-msg <file>   # M3 交互式 Rebase 预留辅助模式
-```
-
-### 开发检查
+需要 **Rust 1.100+**（MSVC）与 **Git 2.56+**：
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
+cargo run --release -p corallum-app
 ```
 
-### 自动发布（GitHub Release）
+架构设计、开发路线图、技术深潜与发布说明等开发者文档请见：
 
-仓库已配置 `.github/workflows/release.yml`：
-
-1. 在 GitHub 仓库 `Settings → Actions → General → Workflow permissions` 中开启 **Read and write permissions**。
-2. 更新 `Cargo.toml` 中的 `[workspace.package] version` 并提交到 `main`。
-3. 打对应版本 tag 并推送：
-
-```bash
-git tag v0.2.0
-git push origin main v0.2.0
-```
-
-Workflow 会自动校验 tag 与 `Cargo.toml` 版本一致，完成 Windows / macOS / Linux 三端测试、Release 构建与打包，并创建对应的 GitHub Release（含 `-` 的 tag 自动标记为 Pre-release），上传 `.zip` / `.dmg` / `.tar.gz`、`SHA256SUMS.txt` / `.sha256` 与 `latest.json`（供应用内更新检查使用）。
-
-### 本地数据目录
-
-| 目录 | 内容 |
-|------|------|
-| `%APPDATA%\Corallum\` | `config.toml`、`state.json`（最近仓库、标签页、主题、提交信息历史）、`workspaces\` 与 `plugins\` |
-| `%LOCALAPPDATA%\Corallum\` | 缓存等本机数据 |
-
-## 文档
-
-| 文档 | 说明 |
-|------|------|
-| [docs/README.md](docs/README.md) | 设计文档总览与已确认的核心架构决策 |
-| [docs/feasibility-and-features.md](docs/feasibility-and-features.md) | Git Extensions 功能逐项可行性与多仓库/Workspace 能力清单 |
-| [docs/architecture.md](docs/architecture.md) | 系统架构、Crate 划分、`gix` 与 `git CLI` 边界、状态模型、持久化与扩展点设计 |
-| [docs/technical-deep-dives.md](docs/technical-deep-dives.md) | 提交图绘制、Diff 暂存、交互式 Rebase、三方冲突解决、文件监听五个重难点模块深潜 |
-| [docs/roadmap.md](docs/roadmap.md) | M0–M4 开发路线图、验收标准与风险应对 |
-| [docs/m0-spike-notes.md](docs/m0-spike-notes.md) | M0 技术验证实测记录 |
-| [docs/m1-verification-notes.md](docs/m1-verification-notes.md) | M1 静态检查、自动化测试与 Windows 11 GUI 端到端实测记录 |
-| [docs/m2-verification-notes.md](docs/m2-verification-notes.md) | M2 Workspace 与进阶 Git 实测记录 |
-| [docs/m3-verification-notes.md](docs/m3-verification-notes.md) | M3 旗舰模块与协作功能实测记录 |
-| [docs/m4-verification-notes.md](docs/m4-verification-notes.md) | M4 插件、打包脚本与 Release CI 实测记录 |
-| [docs/pre-commit-hooks-verification.md](docs/pre-commit-hooks-verification.md) | Pre-commit Hooks 工作流实测记录 |
+- [文档总览](docs/README.md)
+- [系统架构](docs/architecture.md)
+- [功能与可行性清单](docs/feasibility-and-features.md)
+- [开发路线图](docs/roadmap.md)
+- [插件说明与示例](plugins/README.md)
+- [Release 冒烟检查清单](docs/release-smoke-checklist.md)
 
 ## 许可证
 
