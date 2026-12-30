@@ -32,8 +32,10 @@ pub use config::{
     ToolSetting,
 };
 pub use cross_search::{
-    DEFAULT_PER_REPO_MATCH_CAP, DEFAULT_SEARCH_CONCURRENCY, GrepMatch, RepoCommitMatches,
-    RepoGrepMatches, cross_repo_commit_search, cross_repo_grep,
+    CROSS_SEARCH_CAP_PRESETS, DEFAULT_PER_REPO_MATCH_CAP, DEFAULT_SEARCH_CONCURRENCY, GrepMatch,
+    MAX_GREP_LINE_CHARS, RepoCommitMatches, RepoGrepMatches, cross_repo_commit_search,
+    cross_repo_commit_search_streaming, cross_repo_grep, cross_repo_grep_streaming,
+    grep_backend_name,
 };
 
 pub use corallum_core::RepoOperationState;

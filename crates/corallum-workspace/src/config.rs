@@ -162,10 +162,28 @@ pub struct AppConfig {
     /// Configured pre-commit hook scripts executed in parallel before Commit/Amend.
     #[serde(default)]
     pub pre_commit_hooks: Vec<crate::pre_commit::PreCommitHook>,
+    /// Maximum matches retained per repository during cross-repo search (default `200`).
+    #[serde(default = "default_cross_search_per_repo_cap")]
+    pub cross_search_per_repo_cap: usize,
 }
 
 fn default_hook_concurrency() -> usize {
     crate::pre_commit::DEFAULT_HOOK_CONCURRENCY
+}
+
+fn default_cross_search_per_repo_cap() -> usize {
+    crate::cross_search::DEFAULT_PER_REPO_MATCH_CAP
+}
+
+impl AppConfig {
+    /// Effective per-repository match limit for cross-repo search (`10..=5000`).
+    pub fn effective_cross_search_per_repo_cap(&self) -> usize {
+        if self.cross_search_per_repo_cap == 0 {
+            crate::cross_search::DEFAULT_PER_REPO_MATCH_CAP
+        } else {
+            self.cross_search_per_repo_cap.clamp(10, 5000)
+        }
+    }
 }
 
 /// Errors produced when persisting `config.toml`.

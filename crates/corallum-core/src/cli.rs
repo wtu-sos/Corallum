@@ -415,6 +415,11 @@ impl CliRunner {
         id
     }
 
+    /// Borrow the platform services used to configure background commands.
+    pub fn platform(&self) -> &dyn PlatformServices {
+        self.platform.as_ref()
+    }
+
     /// Execute an external (non-`git`) command without shell interpolation,
     /// recording its result in the command log.
     pub fn run_external(

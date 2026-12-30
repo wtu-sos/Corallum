@@ -108,6 +108,7 @@ pub struct MainShell {
     pub(super) batch_last_was_pull: bool,
     pub(super) batch_report: Option<corallum_workspace::BatchReport>,
     pub(super) cross_search_input: Entity<InputState>,
+    pub(super) cross_search_cap_input: Entity<InputState>,
     pub(super) cross_search_commits_mode: bool,
     pub(super) cross_search_loading: bool,
     pub(super) cross_search_seq: u64,
@@ -154,8 +155,23 @@ impl MainShell {
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::t(lang, "palette.placeholder"))
         });
-        let cross_search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("跨仓库搜索代码或提交信息…"));
+        let cross_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr(
+                lang,
+                "跨仓库搜索代码或提交信息…",
+                "Search code or commits across repositories…",
+            ))
+        });
+        let initial_cap = AppState::get(cx)
+            .config
+            .config()
+            .effective_cross_search_per_repo_cap()
+            .to_string();
+        let cross_search_cap_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("200")
+                .default_value(initial_cap)
+        });
         let focus_handle = cx.focus_handle();
 
         // Set up WatcherPool & PollingScheduler feeding a single foreground
@@ -204,6 +220,7 @@ impl MainShell {
             batch_last_was_pull: false,
             batch_report: None,
             cross_search_input,
+            cross_search_cap_input,
             cross_search_commits_mode: false,
             cross_search_loading: false,
             cross_search_seq: 0,
