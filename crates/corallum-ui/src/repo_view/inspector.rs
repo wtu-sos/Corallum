@@ -291,6 +291,7 @@ impl RepoView {
         command_id: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
@@ -325,8 +326,12 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .icon(widgets::btn_icon("icons/refresh-cw.svg"))
-                            .label("重新运行")
-                            .tooltip("重新执行该插件命令并刷新标签内容")
+                            .label(crate::i18n::tr(lang, "重新运行", "Re-run"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "重新执行该插件命令并刷新标签内容",
+                                "Re-run this plugin command and refresh the tab",
+                            ))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.load_plugin_inspector_tab(pid_r.clone(), cid_r.clone(), cx);
                                 cx.notify();
@@ -341,17 +346,28 @@ impl RepoView {
                     .overflow_y_scrollbar()
                     .id(ElementId::from(format!("insp-plug-scroll:{}", self.id)))
                     .child(if self.plugin_tab_loading {
-                        widgets::empty_hint("正在执行插件命令…", muted_fg)
+                        widgets::empty_hint(
+                            crate::i18n::tr(lang, "正在执行插件命令…", "Running plugin command…"),
+                            muted_fg,
+                        )
                     } else if let Some(body) = text {
                         widgets::mono_lines(&body, 500, &mono, fg)
                     } else {
-                        widgets::empty_hint("点击“重新运行”执行该插件。", muted_fg)
+                        widgets::empty_hint(
+                            crate::i18n::tr(
+                                lang,
+                                "点击“重新运行”执行该插件。",
+                                "Click \"Re-run\" to execute this plugin.",
+                            ),
+                            muted_fg,
+                        )
                     }),
             )
             .into_any_element()
     }
 
     fn render_commit_summary(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
@@ -360,20 +376,34 @@ impl RepoView {
 
         if self.detail_loading {
             return col
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child("正在加载提交详情…"),
-                )
+                .child(div().text_sm().text_color(muted_fg).child(crate::i18n::tr(
+                    lang,
+                    "正在加载提交详情…",
+                    "Loading commit details…",
+                )))
                 .into_any_element();
         }
 
         let Some(detail) = self.commit_detail.clone() else {
             let hint = if let Some(oid) = &self.selected_commit {
-                format!("提交 {} 的详情尚未加载", &oid[..oid.len().min(10)])
+                match lang {
+                    corallum_workspace::AppLanguage::ZhCn => {
+                        format!("提交 {} 的详情尚未加载", &oid[..oid.len().min(10)])
+                    }
+                    corallum_workspace::AppLanguage::EnUs => {
+                        format!(
+                            "Commit {} details not loaded yet",
+                            &oid[..oid.len().min(10)]
+                        )
+                    }
+                }
             } else {
-                "在提交图中选择一个提交以查看详情与 Diff。".to_string()
+                crate::i18n::tr(
+                    lang,
+                    "在提交图中选择一个提交以查看详情与 Diff。",
+                    "Select a commit in the graph to inspect details and diff.",
+                )
+                .to_string()
             };
             return col
                 .child(div().text_sm().text_color(muted_fg).child(hint))
@@ -410,7 +440,7 @@ impl RepoView {
                     .child(widgets::info_row("SHA", detail.id.clone(), muted_fg)),
             )
             .child(widgets::info_row(
-                "作者",
+                crate::i18n::tr(lang, "作者", "Author"),
                 format!(
                     "{} <{}>  {}",
                     detail.author_name,
@@ -420,7 +450,7 @@ impl RepoView {
                 muted_fg,
             ))
             .child(widgets::info_row(
-                "提交者",
+                crate::i18n::tr(lang, "提交者", "Committer"),
                 format!(
                     "{} <{}>  {}",
                     detail.committer_name,
@@ -430,9 +460,9 @@ impl RepoView {
                 muted_fg,
             ))
             .child(widgets::info_row(
-                "父提交",
+                crate::i18n::tr(lang, "父提交", "Parents"),
                 if detail.parent_ids.is_empty() {
-                    "(根提交)".to_string()
+                    crate::i18n::tr(lang, "(根提交)", "(root commit)").to_string()
                 } else {
                     detail
                         .parent_ids
@@ -463,6 +493,7 @@ impl RepoView {
     }
 
     fn render_commit_files_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -475,13 +506,21 @@ impl RepoView {
         let mut col = v_flex().gap_0().px_3().py_2().w_full();
         let Some(detail) = self.commit_detail.clone() else {
             return col
-                .child(div().text_xs().text_color(muted_fg).child("未选择提交"))
+                .child(div().text_xs().text_color(muted_fg).child(crate::i18n::tr(
+                    lang,
+                    "未选择提交",
+                    "No commit selected",
+                )))
                 .into_any_element();
         };
 
         col = col.child(div().pb_1p5().border_b_1().border_color(border).child(
             widgets::section_title(
-                format!("变更文件 ({})", self.commit_changes.len()),
+                format!(
+                    "{} ({})",
+                    crate::i18n::tr(lang, "变更文件", "Changed Files"),
+                    self.commit_changes.len()
+                ),
                 cx.theme().foreground,
             ),
         ));
@@ -492,7 +531,11 @@ impl RepoView {
                     .pt_1p5()
                     .text_xs()
                     .text_color(muted_fg)
-                    .child("(该提交没有相对第一父提交的文件变更)"),
+                    .child(crate::i18n::tr(
+                        lang,
+                        "(该提交没有相对第一父提交的文件变更)",
+                        "(No file changes relative to first parent)",
+                    )),
             );
         }
 
@@ -580,6 +623,7 @@ impl RepoView {
     }
 
     fn render_diff_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -598,9 +642,9 @@ impl RepoView {
                         .text_xs()
                         .text_color(muted_fg)
                         .child(if self.diff_loading {
-                            "正在加载 Diff…"
+                            crate::i18n::tr(lang, "正在加载 Diff…", "Loading Diff…")
                         } else {
-                            "Diff 预览"
+                            crate::i18n::tr(lang, "Diff 预览", "Diff Preview")
                         }),
                 )
                 .into_any_element();
@@ -670,8 +714,12 @@ impl RepoView {
                 Button::new(format!("diff-open-history:{}", self.id))
                     .ghost()
                     .compact()
-                    .label("历史")
-                    .tooltip("查看当前文件的跨重命名提交历史（git log --follow）")
+                    .label(crate::i18n::tr(lang, "历史", "History"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "查看当前文件的跨重命名提交历史（git log --follow）",
+                        "View file history across renames (git log --follow)",
+                    ))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.open_file_history(hist_path.clone(), cx);
                     })),
@@ -681,7 +729,11 @@ impl RepoView {
                     .ghost()
                     .compact()
                     .label("Blame")
-                    .tooltip("查看当前文件逐行归属提交与作者（git blame）")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "查看当前文件逐行归属提交与作者（git blame）",
+                        "View line-by-line blame annotations (git blame)",
+                    ))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.open_blame(blame_path.clone(), None, false, cx);
                     })),
@@ -734,7 +786,11 @@ impl RepoView {
                 .outline()
                 .compact()
                 .label(mode_label)
-                .tooltip("在 Unified（单列）与 Split（左右双栏）Diff 布局之间切换")
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "在 Unified（单列）与 Split（左右双栏）Diff 布局之间切换",
+                    "Toggle between Unified and Split diff layouts",
+                ))
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.toggle_diff_mode(cx);
                 })),
@@ -744,8 +800,12 @@ impl RepoView {
                 Button::new(format!("diff-force-full:{}", self.id))
                     .outline()
                     .compact()
-                    .label("加载完整 Diff")
-                    .tooltip("忽略大小与行数截断保护，强制加载该文件的完整差异")
+                    .label(crate::i18n::tr(lang, "加载完整 Diff", "Load Full Diff"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "忽略大小与行数截断保护，强制加载该文件的完整差异",
+                        "Bypass truncation guards and load the full diff",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(selection) = this.diff_selection.clone() {
                             this.load_diff(selection, true, cx);
@@ -758,6 +818,7 @@ impl RepoView {
     }
 
     fn render_diff_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
@@ -775,13 +836,26 @@ impl RepoView {
         };
 
         if self.diff_loading {
-            return centered("正在加载 Diff…".to_string(), muted_fg);
+            return centered(
+                crate::i18n::tr(lang, "正在加载 Diff…", "Loading Diff…").to_string(),
+                muted_fg,
+            );
         }
         if let Some(err) = self.diff_error.clone() {
-            return centered(format!("加载 Diff 失败：{err}"), danger);
+            return centered(
+                format!(
+                    "{}: {err}",
+                    crate::i18n::tr(lang, "加载 Diff 失败", "Failed to load diff")
+                ),
+                danger,
+            );
         }
         let Some(meta) = self.diff_meta.clone() else {
-            return centered("选择文件以查看 Diff".to_string(), muted_fg);
+            return centered(
+                crate::i18n::tr(lang, "选择文件以查看 Diff", "Select a file to view diff")
+                    .to_string(),
+                muted_fg,
+            );
         };
         let selected_path = self.diff_selection.as_ref().map(|s| match s {
             DiffSelection::Commit { path, .. }
@@ -793,7 +867,15 @@ impl RepoView {
             return self.render_image_diff(cx);
         }
         if meta.is_binary {
-            return centered("二进制文件：不支持文本 Diff 预览".to_string(), muted_fg);
+            return centered(
+                crate::i18n::tr(
+                    lang,
+                    "二进制文件：不支持文本 Diff 预览",
+                    "Binary file: text diff preview unavailable",
+                )
+                .to_string(),
+                muted_fg,
+            );
         }
         if let Some(err) = meta.parse_error.clone() {
             let raw = self
@@ -810,7 +892,10 @@ impl RepoView {
                     v_flex()
                         .gap_2()
                         .child(widgets::error_line(
-                            format!("Diff 渲染解析失败：{err}"),
+                            format!(
+                                "{}: {err}",
+                                crate::i18n::tr(lang, "Diff 渲染解析失败", "Diff parse failed")
+                            ),
                             danger,
                         ))
                         .child(widgets::mono_lines(&raw, 500, &mono, fg)),
@@ -819,7 +904,12 @@ impl RepoView {
         }
         if meta.is_empty {
             return centered(
-                "无文本差异（可能是纯重命名、模式变更或空文件）".to_string(),
+                crate::i18n::tr(
+                    lang,
+                    "无文本差异（可能是纯重命名、模式变更或空文件）",
+                    "No text differences (rename, mode change, or empty file)",
+                )
+                .to_string(),
                 muted_fg,
             );
         }
@@ -834,7 +924,10 @@ impl RepoView {
             return self.render_hunk_staging_view(cx);
         }
         let Some(state) = self.diff_state.clone() else {
-            return centered("无可显示的 Diff".to_string(), muted_fg);
+            return centered(
+                crate::i18n::tr(lang, "无可显示的 Diff", "No diff to display").to_string(),
+                muted_fg,
+            );
         };
         div()
             .size_full()

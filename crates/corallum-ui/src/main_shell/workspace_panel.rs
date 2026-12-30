@@ -82,8 +82,12 @@ impl MainShell {
                     Button::new("ws-panel-add-group")
                         .ghost()
                         .compact()
-                        .label("+组")
-                        .tooltip("在当前工作区中新建仓库分组")
+                        .label(crate::i18n::tr(lang, "+组", "+Grp"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "在当前工作区中新建仓库分组",
+                            "Create a new repository group in this workspace",
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_create_group_dialog(window, cx);
                         })),
@@ -92,8 +96,12 @@ impl MainShell {
                     Button::new("ws-panel-add-repo")
                         .ghost()
                         .compact()
-                        .label("+库")
-                        .tooltip("向当前工作区添加一个本地 Git 仓库")
+                        .label(crate::i18n::tr(lang, "+库", "+Repo"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "向当前工作区添加一个本地 Git 仓库",
+                            "Add a local Git repository to this workspace",
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_add_repo_to_workspace_dialog(window, cx);
                         })),
@@ -133,7 +141,11 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label(format!("{arrow} {} ({})", group.name, members.len()))
-                            .tooltip("折叠或展开该仓库分组")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "折叠或展开该仓库分组",
+                                "Expand or collapse this repository group",
+                            ))
                             .on_click(cx.listener(move |_this, _, _window, cx| {
                                 let _ = cx
                                     .global_mut::<AppState>()
@@ -304,7 +316,11 @@ impl MainShell {
                 .ghost()
                 .compact()
                 .label(if entry.pinned { "★" } else { "☆" })
-                .tooltip("固定或取消固定该仓库（固定后保留实时文件监听）")
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "固定或取消固定该仓库（固定后保留实时文件监听）",
+                    "Pin or unpin this repository for priority file watching",
+                ))
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     if let Some(id) = ws_id {
                         let _ = cx
@@ -326,7 +342,11 @@ impl MainShell {
                     .ghost()
                     .compact()
                     .label(i18n::t(lang, "ws.new_win"))
-                    .tooltip("在独立的新窗口中打开该仓库")
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "在独立的新窗口中打开该仓库",
+                        "Open this repository in a new window",
+                    ))
                     .on_click(move |_, _window, cx| {
                         super::open_secondary_window_for(cx, Some(win_path.clone()));
                     }),
@@ -347,7 +367,11 @@ impl MainShell {
                         .outline()
                         .compact()
                         .label(i18n::t(lang, "ws.clone"))
-                        .tooltip("根据工作区记录的远端地址一键克隆缺失仓库")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "根据工作区记录的远端地址一键克隆缺失仓库",
+                            "Clone missing repository from workspace remote URL hint",
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.start_clone_missing_repo(
                                 url.clone(),

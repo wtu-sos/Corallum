@@ -184,6 +184,7 @@ impl RepoView {
     }
 
     pub(super) fn render_interactive_rebase(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -258,7 +259,14 @@ impl RepoView {
         }
 
         let Some(state) = self.rebase_state.as_ref() else {
-            return widgets::empty_hint("暂无进行中的交互式 Rebase。", muted_fg);
+            return widgets::empty_hint(
+                crate::i18n::tr(
+                    lang,
+                    "暂无进行中的交互式 Rebase。",
+                    "No interactive rebase in progress.",
+                ),
+                muted_fg,
+            );
         };
         let base_short = state.base_oid[..state.base_oid.len().min(7)].to_string();
         let items = state.todo.items.clone();
@@ -297,8 +305,12 @@ impl RepoView {
                 Button::new("irb-cancel")
                     .outline()
                     .compact()
-                    .label("取消 Rebase")
-                    .tooltip("放弃编辑并中止本次交互式 Rebase")
+                    .label(crate::i18n::tr(lang, "取消 Rebase", "Cancel Rebase"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "放弃编辑并中止本次交互式 Rebase",
+                        "Discard edits and abort this interactive rebase",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = &mut this.rebase_state
                             && let Some(tx) = st.reply_tx.take()
@@ -314,8 +326,12 @@ impl RepoView {
                 Button::new("irb-start")
                     .primary()
                     .compact()
-                    .label("开始执行 Rebase")
-                    .tooltip("将当前 Todo 列表提交给 Git 并开始执行交互式 Rebase")
+                    .label(crate::i18n::tr(lang, "开始执行 Rebase", "Start Rebase"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "将当前 Todo 列表提交给 Git 并开始执行交互式 Rebase",
+                        "Submit todo plan to Git and start interactive rebase",
+                    ))
                     .on_click(cx.listener(|this, _, _window, cx| {
                         if let Some(st) = &mut this.rebase_state {
                             let content = st.todo.serialize();

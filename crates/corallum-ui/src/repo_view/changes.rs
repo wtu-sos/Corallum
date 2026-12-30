@@ -94,6 +94,7 @@ fn build_change_tree<'a>(entries: &'a [StatusEntry]) -> ChangeTreeNode<'a> {
 
 impl RepoView {
     pub(super) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -113,17 +114,17 @@ impl RepoView {
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("双击暂存/取消暂存，右键查看更多操作"),
-            )
+            .child(div().text_xs().text_color(muted_fg).child(crate::i18n::tr(
+                lang,
+                "双击暂存/取消暂存，右键查看更多操作",
+                "Double-click to stage/unstage, right-click for actions",
+            )))
             .child(div().flex_1())
             .child(
                 Button::new(format!("changes-mode-list:{}", self.id))
                     .compact()
-                    .label("列表")
+                    .label(crate::i18n::tr(lang, "列表", "List"))
+                    .tooltip(crate::i18n::tr(lang, "平铺列表视图", "Flat list view"))
                     .when(!self.changes_tree_view, |b| b.primary())
                     .when(self.changes_tree_view, |b| b.ghost())
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -134,7 +135,8 @@ impl RepoView {
             .child(
                 Button::new(format!("changes-mode-tree:{}", self.id))
                     .compact()
-                    .label("树形")
+                    .label(crate::i18n::tr(lang, "树形", "Tree"))
+                    .tooltip(crate::i18n::tr(lang, "目录树视图", "Directory tree view"))
                     .when(self.changes_tree_view, |b| b.primary())
                     .when(!self.changes_tree_view, |b| b.ghost())
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -172,8 +174,12 @@ impl RepoView {
                             Button::new(format!("conflict-builtin:{}:{}", self.id, entry.path))
                                 .primary()
                                 .compact()
-                                .label("内置三方解决")
-                                .tooltip("在内置三方合并视图（Ours / Base / Theirs）中解决该冲突")
+                                .label(crate::i18n::tr(lang, "内置三方解决", "3-Way Merge"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "在内置三方合并视图（Ours / Base / Theirs）中解决该冲突",
+                                    "Resolve this conflict in the built-in 3-way merge view",
+                                ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_merge_resolver(entry_for_builtin.clone(), window, cx);
                                 })),
@@ -624,6 +630,7 @@ impl RepoView {
         let dbl_path = path.clone();
         let ctx_path = path.clone();
         let repo_root = self.repo.read(cx).root.clone();
+        let lang = AppState::language(cx);
         let entity = cx.entity();
 
         let mut row = h_flex()
@@ -701,7 +708,12 @@ impl RepoView {
                 let e_del = entity.clone();
                 let menu = match kind {
                     ChangeKind::Staged => menu.item(
-                        PopupMenuItem::new("取消暂存 (Unstage)").on_click(move |_, _, cx| {
+                        PopupMenuItem::new(crate::i18n::tr(
+                            lang,
+                            "取消暂存 (Unstage)",
+                            "Unstage",
+                        ))
+                        .on_click(move |_, _, cx| {
                             let p = p_act.clone();
                             e_act.update(cx, |this, cx| {
                                 this.run_simple_op_scoped(
@@ -717,7 +729,9 @@ impl RepoView {
                         }),
                     ),
                     ChangeKind::Unstaged => menu
-                        .item(PopupMenuItem::new("暂存 (Stage)").on_click(move |_, _, cx| {
+                        .item(
+                            PopupMenuItem::new(crate::i18n::tr(lang, "暂存 (Stage)", "Stage"))
+                                .on_click(move |_, _, cx| {
                             let p = p_act.clone();
                             e_act.update(cx, |this, cx| {
                                 this.run_simple_op_scoped(
@@ -833,11 +847,19 @@ impl RepoView {
                 );
                 let mut menu = menu
                     .separator()
-                    .item(PopupMenuItem::new("复制路径").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
-                    }))
                     .item(
-                        PopupMenuItem::new("在文件管理器中显示").on_click(move |_, _, cx| {
+                        PopupMenuItem::new(crate::i18n::tr(lang, "复制路径", "Copy Path"))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr(
+                            lang,
+                            "在文件管理器中显示",
+                            "Reveal in File Manager",
+                        ))
+                        .on_click(move |_, _, cx| {
                             let platform = AppState::platform(cx);
                             let _ = platform.reveal_in_file_manager(&full_path);
                         }),
@@ -954,6 +976,7 @@ impl RepoView {
     }
 
     fn render_commit_composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -985,8 +1008,12 @@ impl RepoView {
         } else {
             Button::new("composer-amend-enable")
                 .ghost()
-                .label("Amend 上次提交")
-                .tooltip("修改并追加当前暂存变更到上一次提交（git commit --amend）")
+                .label(crate::i18n::tr(lang, "Amend 上次提交", "Amend Last"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "修改并追加当前暂存变更到上一次提交（git commit --amend）",
+                    "Amend staged changes into the previous commit (git commit --amend)",
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.enable_amend(window, cx);
                 }))
@@ -1004,7 +1031,10 @@ impl RepoView {
                     .w_full()
                     .items_center()
                     .gap_2()
-                    .child(widgets::section_title("提交 (Commit)", fg))
+                    .child(widgets::section_title(
+                        crate::i18n::tr(lang, "提交 (Commit)", "Commit"),
+                        fg,
+                    ))
                     .child(div().flex_1())
                     .child(
                         if self.sign_commit {
@@ -1018,7 +1048,11 @@ impl RepoView {
                         } else {
                             "签名 -S"
                         })
-                        .tooltip("开启或关闭 GPG / SSH 提交签名（git commit -S）")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "开启或关闭 GPG / SSH 提交签名（git commit -S）",
+                            "Toggle GPG/SSH commit signing (git commit -S)",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sign_commit = !this.sign_commit;
                             cx.notify();
@@ -1057,7 +1091,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(label)
-                        .tooltip("点击复用该条历史提交信息")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "点击复用该条历史提交信息",
+                            "Reuse this commit message",
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let value = value.clone();
                             this.message_input.update(cx, |state, cx| {
@@ -1074,7 +1112,11 @@ impl RepoView {
         let commit_btn = Button::new("composer-commit")
             .primary()
             .label(commit_label)
-            .tooltip("将当前暂存区的变更提交到本地仓库（会先执行启用的 Pre-commit Hooks）")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "将当前暂存区的变更提交到本地仓库（会先执行启用的 Pre-commit Hooks）",
+                "Commit staged changes locally (runs enabled pre-commit hooks first)",
+            ))
             .loading(committing)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.do_commit(window, cx);

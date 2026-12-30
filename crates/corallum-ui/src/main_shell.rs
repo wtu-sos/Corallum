@@ -894,7 +894,11 @@ impl MainShell {
                             .outline()
                             .compact()
                             .label(format!("{ws_label} ▾"))
-                            .tooltip("切换、新建、导入或删除命名工作区")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "切换、新建、导入或删除命名工作区",
+                                "Switch, create, import, or delete named workspaces",
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_workspace_switcher_dialog(window, cx);
                             })),
@@ -906,7 +910,11 @@ impl MainShell {
                             i18n::t(lang, "header.repositories"),
                             panel_visible,
                         )
-                        .tooltip("显示或隐藏左侧工作区仓库列表面板")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "显示或隐藏左侧工作区仓库列表面板",
+                            "Show or hide the workspace repositories panel",
+                        ))
                         .on_click(cx.listener(|_this, _, _window, cx| {
                             let state = cx.global_mut::<AppState>();
                             state.repositories_panel_visible = !state.repositories_panel_visible;
@@ -920,7 +928,11 @@ impl MainShell {
                             i18n::t(lang, "header.dashboard"),
                             self.dashboard_open,
                         )
-                        .tooltip("查看工作区全部仓库健康状态并执行批量 Fetch / Pull")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "查看工作区全部仓库健康状态并执行批量 Fetch / Pull",
+                            "Inspect workspace repo health and run batch Fetch / Pull",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.dashboard_open = true;
                             this.cross_search_open = false;
@@ -934,7 +946,11 @@ impl MainShell {
                             i18n::t(lang, "header.cross_search"),
                             self.cross_search_open,
                         )
-                        .tooltip("在当前工作区所有仓库中并行搜索代码或提交信息")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "在当前工作区所有仓库中并行搜索代码或提交信息",
+                            "Search code or commits across all workspace repositories",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.cross_search_open = true;
                             this.dashboard_open = false;
@@ -948,7 +964,11 @@ impl MainShell {
                             i18n::t(lang, "header.manager"),
                             self.manager_open,
                         )
-                        .tooltip("打开仓库管理页：打开、初始化、克隆或管理最近仓库")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "打开仓库管理页：打开、初始化、克隆或管理最近仓库",
+                            "Open Repository Manager to open, init, clone, or manage repos",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.dashboard_open = false;
                             this.cross_search_open = false;
@@ -972,7 +992,11 @@ impl MainShell {
                                         i18n::t(lang, "header.plugins"),
                                         cmds.len()
                                     ))
-                                    .tooltip("打开已安装的插件命令")
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "打开已安装的插件命令",
+                                        "Open installed plugin commands",
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if cmds.len() == 1 {
                                             let cmd = &cmds[0];
@@ -1033,7 +1057,11 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label(i18n::t(lang, "header.new_window"))
-                            .tooltip("打开一个新的独立 Corallum 窗口（共享底层仓库实体）")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "打开一个新的独立 Corallum 窗口（共享底层仓库实体）",
+                                "Open a new Corallum window sharing repository entities",
+                            ))
                             .on_click(|_, _window, cx| {
                                 open_secondary_window(cx);
                             }),
@@ -1043,6 +1071,7 @@ impl MainShell {
     }
 
     fn render_tab_bar(&self, border: Hsla, muted_fg: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let primary = cx.theme().primary;
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
@@ -1111,7 +1140,11 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label("×")
-                            .tooltip("关闭此仓库标签页")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "关闭此仓库标签页",
+                                "Close this repository tab",
+                            ))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.close_tab(index, cx);
                             })),
@@ -1124,7 +1157,7 @@ impl MainShell {
                 .ghost()
                 .compact()
                 .label("+")
-                .tooltip("打开仓库")
+                .tooltip(crate::i18n::tr(lang, "打开仓库", "Open repository"))
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.dashboard_open = false;
                     this.cross_search_open = false;
@@ -1133,9 +1166,13 @@ impl MainShell {
         );
         if self.tabs.is_empty() {
             let hint = if AppState::get(cx).active_workspace_id.is_some() {
-                "当前工作区暂无仓库 — 点击 + 或左侧“+库”添加"
+                crate::i18n::tr(
+                    lang,
+                    "当前工作区暂无仓库 — 点击 + 或左侧“+库”添加",
+                    "No repos in this workspace — click + or +Repo on the left",
+                )
             } else {
-                "点击 + 打开仓库"
+                crate::i18n::tr(lang, "点击 + 打开仓库", "Click + to open a repository")
             };
             bar = bar.child(div().pl_2().text_xs().text_color(muted_fg).child(hint));
         }
@@ -1148,6 +1185,7 @@ impl Render for MainShell {
         let _render_span =
             corallum_core::perf_log::PerfSpan::start_threshold("render", "MainShell::render", 8.0);
         let dark = ui_kit::is_dark(cx);
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let bg = theme.background;
         let fg = theme.foreground;
@@ -1258,8 +1296,12 @@ impl Render for MainShell {
                             Button::new("update-copy-url")
                                 .outline()
                                 .compact()
-                                .label("复制下载链接")
-                                .tooltip("将新版本的下载地址复制到剪贴板")
+                                .label(crate::i18n::tr(lang, "复制下载链接", "Copy Download URL"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "将新版本的下载地址复制到剪贴板",
+                                    "Copy the release download URL to clipboard",
+                                ))
                                 .on_click(move |_, _window, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_url.clone(),
@@ -1271,8 +1313,12 @@ impl Render for MainShell {
                         Button::new("update-dismiss")
                             .ghost()
                             .compact()
-                            .label("忽略")
-                            .tooltip("在本次会话中隐藏新版本更新提示横幅")
+                            .label(crate::i18n::tr(lang, "忽略", "Dismiss"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "在本次会话中隐藏新版本更新提示横幅",
+                                "Hide this update banner for the current session",
+                            ))
                             .on_click(cx.listener(|_this, _, _window, cx| {
                                 cx.global_mut::<AppState>().update_banner_dismissed = true;
                                 cx.notify();

@@ -652,7 +652,11 @@ impl MainShell {
                             .ghost()
                             .compact()
                             .label(i18n::t(lang, "common.close"))
-                            .tooltip("关闭命令面板（Esc）")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "关闭命令面板（Esc）",
+                                "Close Command Palette (Esc)",
+                            ))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.dismiss_command_palette(cx);
                             })),

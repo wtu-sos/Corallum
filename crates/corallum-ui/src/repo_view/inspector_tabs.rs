@@ -274,6 +274,7 @@ impl RepoView {
     }
 
     pub(super) fn render_file_history_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
@@ -283,21 +284,31 @@ impl RepoView {
         let title = self
             .history_path
             .clone()
-            .unwrap_or_else(|| "未选择文件".to_string());
+            .unwrap_or_else(|| crate::i18n::tr(lang, "未选择文件", "No file selected").to_string());
         let mut col = v_flex()
             .w_full()
             .gap_1()
             .p_3()
             .child(widgets::section_title(
-                format!("文件历史 (--follow) · {title}"),
+                format!(
+                    "{} · {title}",
+                    crate::i18n::tr(lang, "文件历史 (--follow)", "File History (--follow)")
+                ),
                 muted_fg,
             ));
 
         if self.history_loading {
-            col = col.child(widgets::empty_hint("正在加载文件历史…", muted_fg));
+            col = col.child(widgets::empty_hint(
+                crate::i18n::tr(lang, "正在加载文件历史…", "Loading file history…"),
+                muted_fg,
+            ));
         } else if self.history_entries.is_empty() {
             col = col.child(widgets::empty_hint(
-                "在变更文件或文件树中点击“历史”查看跨重命名演进。",
+                crate::i18n::tr(
+                    lang,
+                    "在变更文件或文件树中点击“历史”查看跨重命名演进。",
+                    "Click \"History\" on a changed file or tree item to inspect rename-aware history.",
+                ),
                 muted_fg,
             ));
         } else {
@@ -364,6 +375,7 @@ impl RepoView {
     }
 
     pub(super) fn render_blame_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
@@ -373,7 +385,7 @@ impl RepoView {
         let path_label = self
             .blame_path
             .clone()
-            .unwrap_or_else(|| "未选择文件".to_string());
+            .unwrap_or_else(|| crate::i18n::tr(lang, "未选择文件", "No file selected").to_string());
         let rev_label = self
             .blame_rev
             .as_deref()
@@ -397,8 +409,12 @@ impl RepoView {
                 Button::new(format!("blame-back:{}", self.id))
                     .outline()
                     .compact()
-                    .label("← 返回上层")
-                    .tooltip("返回上一次追溯前的 Blame 视图")
+                    .label(crate::i18n::tr(lang, "← 返回上层", "← Back"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "返回上一次追溯前的 Blame 视图",
+                        "Return to the previous blame view",
+                    ))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.blame_stack.pop();
                         this.open_blame(prev_path.clone(), prev_rev.clone(), false, cx);
@@ -408,10 +424,17 @@ impl RepoView {
 
         let mut body = v_flex().w_full().p_2().gap_0();
         if self.blame_loading {
-            body = body.child(widgets::empty_hint("正在执行 git blame…", muted_fg));
+            body = body.child(widgets::empty_hint(
+                crate::i18n::tr(lang, "正在执行 git blame…", "Running git blame…"),
+                muted_fg,
+            ));
         } else if self.blame_lines.is_empty() {
             body = body.child(widgets::empty_hint(
-                "在变更文件或文件树中点击“Blame”查看逐行归属。",
+                crate::i18n::tr(
+                    lang,
+                    "在变更文件或文件树中点击“Blame”查看逐行归属。",
+                    "Click \"Blame\" on a changed file or tree item to inspect line ownership.",
+                ),
                 muted_fg,
             ));
         } else {
@@ -444,7 +467,11 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .label(line.short_id.clone())
-                            .tooltip("在提交图与详情视图中跳转到该提交")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "在提交图与详情视图中跳转到该提交",
+                                "Jump to this commit in the graph and details view",
+                            ))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.select_commit(cid.clone(), cx);
                             })),
@@ -468,8 +495,12 @@ impl RepoView {
                         Button::new(format!("blame-drill:{}:{}", self.id, line.final_lineno))
                             .ghost()
                             .compact()
-                            .label("↑追溯")
-                            .tooltip("继续追溯该行在父提交中的更早修改来源")
+                            .label(crate::i18n::tr(lang, "↑追溯", "↑Prev"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "继续追溯该行在父提交中的更早修改来源",
+                                "Drill into the parent commit for this line",
+                            ))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.open_blame(prev_file.clone(), Some(prev.clone()), true, cx);
                             })),
@@ -496,6 +527,7 @@ impl RepoView {
     }
 
     pub(super) fn render_tree_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let muted = theme.muted;
         let muted_fg = theme.muted_foreground;
@@ -503,7 +535,14 @@ impl RepoView {
         let mono = theme.mono_font_family.clone();
 
         let Some(commit_oid) = self.selected_commit.clone() else {
-            return widgets::empty_hint("请先在提交图中选择一个提交。", muted_fg);
+            return widgets::empty_hint(
+                crate::i18n::tr(
+                    lang,
+                    "请先在提交图中选择一个提交。",
+                    "Select a commit in the graph first.",
+                ),
+                muted_fg,
+            );
         };
 
         let mut header = h_flex()
@@ -513,7 +552,11 @@ impl RepoView {
             .gap_2()
             .items_center()
             .child(widgets::section_title(
-                format!("文件树 · /{}", self.tree_dir),
+                format!(
+                    "{} · /{}",
+                    crate::i18n::tr(lang, "文件树", "File Tree"),
+                    self.tree_dir
+                ),
                 muted_fg,
             ))
             .child(div().flex_1());
@@ -529,8 +572,12 @@ impl RepoView {
                 Button::new(format!("tree-up:{}", self.id))
                     .outline()
                     .compact()
-                    .label("↑ 上级")
-                    .tooltip("返回当前目录的上一级目录")
+                    .label(crate::i18n::tr(lang, "↑ 上级", "↑ Up"))
+                    .tooltip(crate::i18n::tr(
+                        lang,
+                        "返回当前目录的上一级目录",
+                        "Navigate to parent directory",
+                    ))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.load_tree_dir(oid.clone(), parent_dir.clone(), cx);
                     })),
@@ -573,7 +620,7 @@ impl RepoView {
             );
         if is_searching {
             let count_label = if self.tree_search_loading {
-                "搜索中…".to_string()
+                crate::i18n::tr(lang, "搜索中…", "Searching…").to_string()
             } else if self.tree_search_truncated {
                 format!("{}+", entries.len())
             } else {
@@ -586,7 +633,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("×")
-                        .tooltip("清空文件树搜索过滤条件")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "清空文件树搜索过滤条件",
+                            "Clear file tree search filter",
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_tree_filter(window, cx);
                         })),
@@ -595,13 +646,26 @@ impl RepoView {
 
         let mut col = v_flex().w_full().gap_1().p_2();
         if self.tree_loading && !is_searching {
-            col = col.child(widgets::empty_hint("正在读取树对象…", muted_fg));
+            col = col.child(widgets::empty_hint(
+                crate::i18n::tr(lang, "正在读取树对象…", "Loading tree…"),
+                muted_fg,
+            ));
         } else {
             if is_searching && self.tree_search_loading && entries.is_empty() {
-                col = col.child(widgets::empty_hint("正在递归搜索…", muted_fg));
+                col = col.child(widgets::empty_hint(
+                    crate::i18n::tr(lang, "正在递归搜索…", "Searching recursively…"),
+                    muted_fg,
+                ));
             } else if is_searching && entries.is_empty() {
                 col = col.child(widgets::empty_hint(
-                    format!("未找到匹配 “{query}” 的文件或目录。"),
+                    match lang {
+                        corallum_workspace::AppLanguage::ZhCn => {
+                            format!("未找到匹配 “{query}” 的文件或目录。")
+                        }
+                        corallum_workspace::AppLanguage::EnUs => {
+                            format!("No files or folders matching \"{query}\".")
+                        }
+                    },
                     muted_fg,
                 ));
             }
@@ -668,8 +732,12 @@ impl RepoView {
                             Button::new(format!("tree-hist:{}:{idx}", self.id))
                                 .ghost()
                                 .compact()
-                                .label("历史")
-                                .tooltip("查看该文件的跨重命名提交历史")
+                                .label(crate::i18n::tr(lang, "历史", "History"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "查看该文件的跨重命名提交历史",
+                                    "View rename-aware commit history for this file",
+                                ))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.open_file_history(hist_path.clone(), cx);
                                 })),
@@ -679,7 +747,11 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label("Blame")
-                                .tooltip("查看该文件的逐行 Blame 归属")
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "查看该文件的逐行 Blame 归属",
+                                    "View line-by-line blame for this file",
+                                ))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.open_blame(blame_path.clone(), None, false, cx);
                                 })),
@@ -735,8 +807,12 @@ impl RepoView {
                             Button::new(format!("tree-save:{}", self.id))
                                 .outline()
                                 .compact()
-                                .label("另存为")
-                                .tooltip("将该历史版本的文件内容导出到本地磁盘")
+                                .label(crate::i18n::tr(lang, "另存为", "Save As"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "将该历史版本的文件内容导出到本地磁盘",
+                                    "Export this historical file snapshot to disk",
+                                ))
                                 .on_click(cx.listener(move |_this, _, window, cx| {
                                     let save_preview = std::sync::Arc::clone(&save_preview);
                                     let suggested = save_name

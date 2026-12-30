@@ -184,6 +184,7 @@ impl RepoView {
     }
 
     pub(super) fn render_merge_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -251,11 +252,15 @@ impl RepoView {
                         .outline()
                         .compact()
                         .label(if show_base {
-                            "隐藏 Base"
+                            crate::i18n::tr(lang, "隐藏 Base", "Hide Base")
                         } else {
-                            "显示 Base"
+                            crate::i18n::tr(lang, "显示 Base", "Show Base")
                         })
-                        .tooltip("显示或隐藏中间的共同祖先（Base :1:）对比列")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "显示或隐藏中间的共同祖先（Base :1:）对比列",
+                            "Show or hide the middle common ancestor (Base :1:) pane",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             if let Some(s) = &mut this.merge_view {
                                 s.show_base = !s.show_base;
@@ -307,8 +312,12 @@ impl RepoView {
                     Button::new(format!("m3-save:{}", self.id))
                         .primary()
                         .compact()
-                        .label("保存并标记已解决")
-                        .tooltip("将底部合并结果写入文件并执行 git add 标记冲突已解决")
+                        .label(crate::i18n::tr(lang, "保存并标记已解决", "Save & Resolve"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "将底部合并结果写入文件并执行 git add 标记冲突已解决",
+                            "Write merged output to disk and run git add to mark resolved",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             let Some(s) = &this.merge_view else {
                                 return;

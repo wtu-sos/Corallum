@@ -27,6 +27,7 @@ use corallum_core::submodule::{self, SubmoduleInfo, SubmoduleState};
 use corallum_workspace::RefreshScope;
 
 use super::{CenterMode, RepoView};
+use crate::app_state::AppState;
 use crate::dialogs;
 use crate::repo_entity::GraphBranchFilter;
 
@@ -792,6 +793,7 @@ impl RepoView {
             )
         };
 
+        let lang = AppState::language(cx);
         let end = range.end.min(rows.len());
         let start = range.start.min(end);
         let mut out = Vec::with_capacity(end - start);
@@ -821,7 +823,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(if *open { "▾" } else { "▸" })
-                        .tooltip("展开或折叠本地分支列表")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠本地分支列表",
+                            "Expand or collapse local branches",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sidebar_sections.local_branches =
                                 !this.sidebar_sections.local_branches;
@@ -833,7 +839,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("+")
-                        .tooltip("新建分支")
+                        .tooltip(crate::i18n::tr(lang, "新建分支", "New Branch"))
                         .on_click(cx.listener(|_this, _, window, cx| {
                             let entity = cx.entity();
                             dialogs::prompt_input_dialog(
@@ -866,7 +872,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(if *open { "▾" } else { "▸" })
-                        .tooltip("展开或折叠远端分支列表")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠远端分支列表",
+                            "Expand or collapse remote branches",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sidebar_sections.remote_branches =
                                 !this.sidebar_sections.remote_branches;
@@ -881,7 +891,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(if *open { "▾" } else { "▸" })
-                        .tooltip("展开或折叠标签列表")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠标签列表",
+                            "Expand or collapse tags",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sidebar_sections.tags = !this.sidebar_sections.tags;
                             this.sidebar_sections.sections_rev =
@@ -892,7 +906,7 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("+")
-                        .tooltip("新建标签")
+                        .tooltip(crate::i18n::tr(lang, "新建标签", "New Tag"))
                         .on_click(cx.listener(|_this, _, window, cx| {
                             let entity = cx.entity();
                             dialogs::prompt_input_dialog(
@@ -926,7 +940,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(if *open { "▾" } else { "▸" })
-                        .tooltip("展开或折叠 Stash 列表")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠 Stash 列表",
+                            "Expand or collapse stashes",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sidebar_sections.stashes = !this.sidebar_sections.stashes;
                             this.sidebar_sections.sections_rev =
@@ -937,7 +955,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label("+")
-                        .tooltip("保存当前变更到 Stash")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "保存当前变更到 Stash",
+                            "Save current changes to a stash",
+                        ))
                         .on_click(cx.listener(|_this, _, window, cx| {
                             let entity = cx.entity();
                             dialogs::prompt_input_dialog(
@@ -983,7 +1005,11 @@ impl RepoView {
                         .ghost()
                         .compact()
                         .label(if *open { "▾" } else { "▸" })
-                        .tooltip("展开或折叠子模块列表")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠子模块列表",
+                            "Expand or collapse submodules",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.sidebar_sections.submodules = !this.sidebar_sections.submodules;
                             this.sidebar_sections.sections_rev =
@@ -2679,9 +2705,19 @@ fn open_delete_branch_dialog(
     entity: Entity<RepoView>,
     name: String,
 ) {
-    let title = format!("删除分支：{name}");
-    let description =
-        format!("请选择删除 `{name}` 的方式：安全删除（-d）会拒绝删除尚未合并的分支。");
+    let lang = AppState::language(cx);
+    let title = match lang {
+        corallum_workspace::AppLanguage::ZhCn => format!("删除分支：{name}"),
+        corallum_workspace::AppLanguage::EnUs => format!("Delete Branch: {name}"),
+    };
+    let description = match lang {
+        corallum_workspace::AppLanguage::ZhCn => {
+            format!("请选择删除 `{name}` 的方式：安全删除（-d）会拒绝删除尚未合并的分支。")
+        }
+        corallum_workspace::AppLanguage::EnUs => format!(
+            "Choose how to delete `{name}`: Safe Delete (-d) refuses to delete unmerged branches."
+        ),
+    };
     let name_safe = name.clone();
     let name_force = name.clone();
     let entity_force = entity.clone();
@@ -2702,8 +2738,12 @@ fn open_delete_branch_dialog(
                     .child(
                         Button::new("branch-delete-cancel")
                             .ghost()
-                            .label("取消")
-                            .tooltip("取消删除并关闭对话框")
+                            .label(crate::i18n::t(lang, "common.cancel"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "取消删除并关闭对话框",
+                                "Cancel deletion and close dialog",
+                            ))
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
                             }),
@@ -2711,8 +2751,12 @@ fn open_delete_branch_dialog(
                     .child(
                         Button::new("branch-delete-safe")
                             .outline()
-                            .label("安全删除 (-d)")
-                            .tooltip("仅在分支已合并时删除（git branch -d）")
+                            .label(crate::i18n::tr(lang, "安全删除 (-d)", "Safe Delete (-d)"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "仅在分支已合并时删除（git branch -d）",
+                                "Delete only if fully merged (git branch -d)",
+                            ))
                             .on_click(move |_, window, cx| {
                                 let name = name_safe.clone();
                                 entity.update(cx, |this, cx| {
@@ -2747,8 +2791,12 @@ fn open_delete_branch_dialog(
                     .child(
                         Button::new("branch-delete-force")
                             .with_variant(ButtonVariant::Danger)
-                            .label("强制删除 (-D)")
-                            .tooltip("即使分支未合并也强制删除（git branch -D）")
+                            .label(crate::i18n::tr(lang, "强制删除 (-D)", "Force Delete (-D)"))
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "即使分支未合并也强制删除（git branch -D）",
+                                "Force delete even if unmerged (git branch -D)",
+                            ))
                             .on_click(move |_, window, cx| {
                                 let name = name_force.clone();
                                 entity_force.update(cx, |this, cx| {

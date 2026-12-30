@@ -24,6 +24,7 @@ impl MainShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let lang = AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -83,7 +84,14 @@ impl MainShell {
             .border_1()
             .border_color(border)
             .bg(muted.opacity(0.2))
-            .child(widgets::section_title("打开本地仓库 / 初始化 / 克隆", fg))
+            .child(widgets::section_title(
+                crate::i18n::tr(
+                    lang,
+                    "打开本地仓库 / 初始化 / 克隆",
+                    "Open / Init / Clone Repository",
+                ),
+                fg,
+            ))
             .child(
                 h_flex()
                     .w_full()
@@ -106,8 +114,12 @@ impl MainShell {
         if self.clone_in_progress {
             let cancel = Button::new("manager-clone-cancel")
                 .outline()
-                .label("取消克隆")
-                .tooltip("中止当前正在执行的 git clone 进程")
+                .label(crate::i18n::tr(lang, "取消克隆", "Cancel Clone"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "中止当前正在执行的 git clone 进程",
+                    "Abort the running git clone operation",
+                ))
                 .on_click(cx.listener(|this, _, _window, cx| this.cancel_clone(cx)));
             actions = actions.child(
                 h_flex()
@@ -194,7 +206,13 @@ impl MainShell {
                     .w_full()
                     .gap_2()
                     .items_center()
-                    .child(widgets::section_title(format!("最近仓库 ({total})"), fg))
+                    .child(widgets::section_title(
+                        format!(
+                            "{} ({total})",
+                            crate::i18n::tr(lang, "最近仓库", "Recent Repositories")
+                        ),
+                        fg,
+                    ))
                     .child(div().w(px(240.)).child(Input::new(&self.manager_search)))
                     .child(sort_recent.on_click(cx.listener(|this, _, _window, cx| {
                         this.manager_sort = RecentSortOrder::LastOpenedDesc;
@@ -263,8 +281,12 @@ impl MainShell {
                     Button::new(format!("recent-open:{}", path.display()))
                         .primary()
                         .compact()
-                        .label("打开")
-                        .tooltip("在新标签页中打开该仓库")
+                        .label(crate::i18n::tr(lang, "打开", "Open"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "在新标签页中打开该仓库",
+                            "Open this repository in a new tab",
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_repo_tab(open_path.clone(), window, cx);
                         })),
@@ -274,7 +296,11 @@ impl MainShell {
                         .ghost()
                         .compact()
                         .label(pin_label)
-                        .tooltip("固定或取消固定该仓库（固定后优先保留文件监听）")
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "固定或取消固定该仓库（固定后优先保留文件监听）",
+                            "Pin or unpin this repository for priority file watching",
+                        ))
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             let pinned_now = {
                                 let state = cx.global_mut::<AppState>();

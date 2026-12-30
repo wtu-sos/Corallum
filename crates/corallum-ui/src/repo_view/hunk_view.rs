@@ -95,13 +95,20 @@ pub(super) fn build_hunk_index(file_diff: &FileDiff) -> (HunkRowIndex, Rc<Vec<Si
 
 impl RepoView {
     pub(super) fn render_hunk_staging_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let lang = crate::app_state::AppState::language(cx);
         let muted_fg = cx.theme().muted_foreground;
 
         let Some(selection) = self.diff_selection.clone() else {
-            return widgets::empty_hint("请选择文件", muted_fg);
+            return widgets::empty_hint(
+                crate::i18n::tr(lang, "请选择文件", "Select a file"),
+                muted_fg,
+            );
         };
         let Some(file_diff) = self.diff_raw.clone() else {
-            return widgets::empty_hint("无 Diff 数据", muted_fg);
+            return widgets::empty_hint(
+                crate::i18n::tr(lang, "无 Diff 数据", "No diff data"),
+                muted_fg,
+            );
         };
 
         if let Err(err) = patch::validate_partial_diff(&file_diff) {
@@ -109,14 +116,24 @@ impl RepoView {
                 .p_4()
                 .gap_2()
                 .child(widgets::empty_hint(
-                    format!("此文件不支持 Hunk/行级操作：{err}"),
+                    format!(
+                        "{}: {err}",
+                        crate::i18n::tr(
+                            lang,
+                            "此文件不支持 Hunk/行级操作",
+                            "Partial hunk/line staging unavailable"
+                        )
+                    ),
                     muted_fg,
                 ))
                 .into_any_element();
         }
 
         if self.hunk_rows.is_empty() {
-            return widgets::empty_hint("无 Hunk 内容", muted_fg);
+            return widgets::empty_hint(
+                crate::i18n::tr(lang, "无 Hunk 内容", "No hunks"),
+                muted_fg,
+            );
         }
 
         let is_staged = matches!(selection, DiffSelection::Staged(_));
@@ -159,6 +176,7 @@ impl RepoView {
         head_is_unborn: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let lang = crate::app_state::AppState::language(cx);
         let theme = cx.theme();
         let border = theme.border;
         let muted = theme.muted;
@@ -213,8 +231,12 @@ impl RepoView {
                             Button::new(format!("hunk-unstage:{}:{hunk_idx}", self.id))
                                 .outline()
                                 .compact()
-                                .label("取消暂存 Hunk")
-                                .tooltip("将该 Hunk 块从暂存区撤回到工作区")
+                                .label(crate::i18n::tr(lang, "取消暂存 Hunk", "Unstage Hunk"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "将该 Hunk 块从暂存区撤回到工作区",
+                                    "Unstage this hunk back to the working tree",
+                                ))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let diff = Arc::clone(&d_hunk);
                                     this.run_simple_op(
@@ -240,8 +262,15 @@ impl RepoView {
                                 Button::new(format!("lines-unstage:{}:{hunk_idx}", self.id))
                                     .primary()
                                     .compact()
-                                    .label(format!("取消暂存选中行 ({sel_count})"))
-                                    .tooltip("仅将勾选的变更行从暂存区撤回到工作区")
+                                    .label(format!(
+                                        "{} ({sel_count})",
+                                        crate::i18n::tr(lang, "取消暂存选中行", "Unstage Lines")
+                                    ))
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "仅将勾选的变更行从暂存区撤回到工作区",
+                                        "Unstage only the selected lines",
+                                    ))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         let diff = Arc::clone(&d_lines);
                                         let sel = sel.clone();
@@ -270,8 +299,12 @@ impl RepoView {
                             Button::new(format!("hunk-stage:{}:{hunk_idx}", self.id))
                                 .outline()
                                 .compact()
-                                .label("暂存 Hunk")
-                                .tooltip("将该 Hunk 块加入 Git 暂存区")
+                                .label(crate::i18n::tr(lang, "暂存 Hunk", "Stage Hunk"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "将该 Hunk 块加入 Git 暂存区",
+                                    "Stage this hunk",
+                                ))
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     let diff = Arc::clone(&d_hunk);
                                     this.run_simple_op("暂存 Hunk", cx, move |runner, root| {
@@ -292,17 +325,25 @@ impl RepoView {
                                 Button::new(format!("hunk-discard:{}:{hunk_idx}", self.id))
                                     .ghost()
                                     .compact()
-                                    .label("丢弃 Hunk")
-                                    .tooltip("永久丢弃该 Hunk 块的工作区修改（不可撤销）")
+                                    .label(crate::i18n::tr(lang, "丢弃 Hunk", "Discard Hunk"))
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "永久丢弃该 Hunk 块的工作区修改（不可撤销）",
+                                        "Permanently discard this hunk (cannot be undone)",
+                                    ))
                                     .on_click(cx.listener(move |_this, _, window, cx| {
                                         let entity = cx.entity();
                                         let diff = Arc::clone(&d_disc);
                                         dialogs::confirm_dialog(
                                             window,
                                             cx,
-                                            "丢弃 Hunk",
-                                            "确定丢弃此 Hunk 的工作区修改吗？此操作不可撤销。",
-                                            "丢弃",
+                                            crate::i18n::tr(lang, "丢弃 Hunk", "Discard Hunk"),
+                                            crate::i18n::tr(
+                                                lang,
+                                                "确定丢弃此 Hunk 的工作区修改吗？此操作不可撤销。",
+                                                "Discard working tree changes in this hunk? This cannot be undone.",
+                                            ),
+                                            crate::i18n::tr(lang, "丢弃", "Discard"),
                                             true,
                                             move |_, _, cx| {
                                                 let diff = Arc::clone(&diff);
@@ -330,8 +371,15 @@ impl RepoView {
                                 Button::new(format!("lines-stage:{}:{hunk_idx}", self.id))
                                     .primary()
                                     .compact()
-                                    .label(format!("暂存选中行 ({sel_count})"))
-                                    .tooltip("仅将勾选的变更行加入 Git 暂存区")
+                                    .label(format!(
+                                        "{} ({sel_count})",
+                                        crate::i18n::tr(lang, "暂存选中行", "Stage Lines")
+                                    ))
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "仅将勾选的变更行加入 Git 暂存区",
+                                        "Stage only the selected lines",
+                                    ))
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         let diff = Arc::clone(&d_lines);
                                         let sel = sel.clone();
@@ -360,8 +408,15 @@ impl RepoView {
                                     Button::new(format!("lines-discard:{}:{hunk_idx}", self.id))
                                         .ghost()
                                         .compact()
-                                        .label(format!("丢弃选中行 ({sel_count})"))
-                                        .tooltip("永久丢弃所勾选行的工作区修改（不可撤销）")
+                                        .label(format!(
+                                            "{} ({sel_count})",
+                                            crate::i18n::tr(lang, "丢弃选中行", "Discard Lines")
+                                        ))
+                                        .tooltip(crate::i18n::tr(
+                                            lang,
+                                            "永久丢弃所勾选行的工作区修改（不可撤销）",
+                                            "Permanently discard selected lines (cannot be undone)",
+                                        ))
                                         .on_click(cx.listener(move |_this, _, window, cx| {
                                             let entity = cx.entity();
                                             let diff = Arc::clone(&d_disc);
@@ -369,9 +424,13 @@ impl RepoView {
                                             dialogs::confirm_dialog(
                                                 window,
                                                 cx,
-                                                "丢弃选中行",
-                                                "确定丢弃所选行的工作区修改吗？此操作不可撤销。",
-                                                "丢弃",
+                                                crate::i18n::tr(lang, "丢弃选中行", "Discard Lines"),
+                                                crate::i18n::tr(
+                                                    lang,
+                                                    "确定丢弃所选行的工作区修改吗？此操作不可撤销。",
+                                                    "Discard selected working tree lines? This cannot be undone.",
+                                                ),
+                                                crate::i18n::tr(lang, "丢弃", "Discard"),
                                                 true,
                                                 move |_, _, cx| {
                                                     let diff = Arc::clone(&diff);

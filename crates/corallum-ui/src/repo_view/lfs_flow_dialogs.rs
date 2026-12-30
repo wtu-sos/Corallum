@@ -16,10 +16,11 @@ impl RepoView {
     /// Open the built-in Git Flow workflow dialog.
     pub(super) fn open_git_flow_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
+        let lang = AppState::language(cx);
         window.open_dialog(cx, move |dialog, _, _| {
             let entity = entity.clone();
             dialog
-                .title("Git Flow 工作流")
+                .title(crate::i18n::tr(lang, "Git Flow 工作流", "Git Flow Workflow"))
                 .width(px(460.))
                 .content(move |content, _, _| {
                     let e_init = entity.clone();
@@ -37,8 +38,12 @@ impl RepoView {
                             .child(
                                 Button::new("gf-init")
                                     .primary()
-                                    .label("初始化 Git Flow")
-                                    .tooltip("按默认分支规范在当前仓库初始化 Git Flow")
+                                    .label(crate::i18n::tr(lang, "初始化 Git Flow", "Init Git Flow"))
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "按默认分支规范在当前仓库初始化 Git Flow",
+                                        "Initialize Git Flow with default branch conventions",
+                                    ))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_init.update(cx, |view, cx| {
@@ -133,7 +138,7 @@ impl RepoView {
                     h_flex()
                         .w_full()
                         .justify_end()
-                        .child(Button::new("gf-close").outline().label("关闭").tooltip("关闭 Git Flow 对话框").on_click(|_, w, cx| w.close_dialog(cx)))
+                        .child(Button::new("gf-close").outline().label(crate::i18n::t(lang, "common.close")).tooltip(crate::i18n::tr(lang, "关闭 Git Flow 对话框", "Close Git Flow dialog")).on_click(|_, w, cx| w.close_dialog(cx)))
                         .into_any_element(),
                 )
         });

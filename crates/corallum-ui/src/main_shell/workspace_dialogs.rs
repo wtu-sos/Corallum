@@ -274,7 +274,11 @@ impl MainShell {
                             }
                             .flex_1()
                             .label(i18n::t(lang, "header.workspace_none"))
-                            .tooltip("切换到无工作区模式（显示最近仓库列表）")
+                            .tooltip(crate::i18n::tr(
+                                lang,
+                                "切换到无工作区模式（显示最近仓库列表）",
+                                "Switch to no-workspace mode (recent repositories)",
+                            ))
                             .on_click(move |_, window, cx| {
                                 cx.global_mut::<AppState>().active_workspace_id = None;
                                 AppState::persist(cx);
@@ -309,7 +313,11 @@ impl MainShell {
                                     }
                                     .flex_1()
                                     .label(label)
-                                    .tooltip("切换到该工作区并同步顶部仓库标签页")
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "切换到该工作区并同步顶部仓库标签页",
+                                        "Switch to this workspace and sync repo tabs",
+                                    ))
                                     .on_click(
                                         move |_, window, cx| {
                                             cx.global_mut::<AppState>().active_workspace_id =
@@ -327,7 +335,11 @@ impl MainShell {
                                         .ghost()
                                         .compact()
                                         .label(format!("色:{color_name}"))
-                                        .tooltip("切换该工作区的标识颜色")
+                                        .tooltip(crate::i18n::tr(
+                                            lang,
+                                            "切换该工作区的标识颜色",
+                                            "Cycle workspace accent color",
+                                        ))
                                         .on_click(move |_, _window, cx| {
                                             let name = cx
                                                 .global::<AppState>()
@@ -347,7 +359,11 @@ impl MainShell {
                                         .ghost()
                                         .compact()
                                         .label(i18n::t(lang, "common.delete"))
-                                        .tooltip("删除该工作区配置（不会删除本地仓库文件）")
+                                        .tooltip(crate::i18n::tr(
+                                            lang,
+                                            "删除该工作区配置（不会删除本地仓库文件）",
+                                            "Delete workspace entry (keeps local repositories intact)",
+                                        ))
                                         .on_click(move |_, window, cx| {
                                             let _ = cx
                                                 .global_mut::<AppState>()
@@ -382,7 +398,11 @@ impl MainShell {
                                     .outline()
                                     .compact()
                                     .label(i18n::t(lang, "ws.new_ws"))
-                                    .tooltip("创建一个新的命名工作区")
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "创建一个新的命名工作区",
+                                        "Create a new named workspace",
+                                    ))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_new.update(cx, |shell, cx| {
@@ -395,7 +415,11 @@ impl MainShell {
                                     .outline()
                                     .compact()
                                     .label(i18n::t(lang, "ws.import"))
-                                    .tooltip("从 .gitworkspace 文件导入团队共享工作区配置")
+                                    .tooltip(crate::i18n::tr(
+                                        lang,
+                                        "从 .gitworkspace 文件导入团队共享工作区配置",
+                                        "Import a shared workspace from a .gitworkspace file",
+                                    ))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
                                         e_imp.update(cx, |shell, cx| {
@@ -409,7 +433,11 @@ impl MainShell {
                                         .outline()
                                         .compact()
                                         .label(i18n::t(lang, "ws.export"))
-                                        .tooltip("将当前工作区导出为 .gitworkspace 共享文件")
+                                        .tooltip(crate::i18n::tr(
+                                            lang,
+                                            "将当前工作区导出为 .gitworkspace 共享文件",
+                                            "Export active workspace to a .gitworkspace file",
+                                        ))
                                         .on_click(move |_, window, cx| {
                                             window.close_dialog(cx);
                                             e_exp.update(cx, |shell, cx| {
@@ -429,7 +457,11 @@ impl MainShell {
                             Button::new("ws-dialog-close")
                                 .outline()
                                 .label(i18n::t(lang, "common.close"))
-                                .tooltip("关闭工作区管理对话框")
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "关闭工作区管理对话框",
+                                    "Close workspace switcher dialog",
+                                ))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .into_any_element(),

@@ -115,6 +115,7 @@ impl RepoView {
                 }))
         };
 
+        let lang = crate::app_state::AppState::language(cx);
         let git_dir = self.repo.read(cx).git_dir.clone();
         let oid = menu.oid.clone();
         let short = menu.short_id.clone();
@@ -139,12 +140,16 @@ impl RepoView {
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(muted_fg)
-                    .child(format!("提交 {}", short)),
+                    .child(format!(
+                        "{} {}",
+                        crate::i18n::tr(lang, "提交", "Commit"),
+                        short
+                    )),
             )
             .child(divider())
             .child(make_item(
                 "checkout",
-                "签出此提交 (Checkout)",
+                crate::i18n::tr(lang, "签出此提交 (Checkout)", "Checkout Commit"),
                 false,
                 cx,
                 {
@@ -156,8 +161,13 @@ impl RepoView {
                     })
                 },
             ))
-            .child(make_item("branch", "创建分支…", false, cx, {
-                let oid = oid.clone();
+            .child(make_item(
+                "branch",
+                crate::i18n::tr(lang, "创建分支…", "Create Branch…"),
+                false,
+                cx,
+                {
+                    let oid = oid.clone();
                 let short = short.clone();
                 Box::new(move |_this, window, cx| {
                     let entity = cx.entity();
@@ -240,7 +250,7 @@ impl RepoView {
             }))
             .child(make_item(
                 "irb",
-                "交互式 Rebase 到此提交",
+                crate::i18n::tr(lang, "交互式 Rebase 到此提交", "Interactive Rebase Here"),
                 false,
                 cx,
                 {
@@ -250,8 +260,13 @@ impl RepoView {
                     })
                 },
             ))
-            .child(make_item("fixup", "创建 Fixup 提交 (fixup!)", false, cx, {
-                let oid = oid.clone();
+            .child(make_item(
+                "fixup",
+                crate::i18n::tr(lang, "创建 Fixup 提交 (fixup!)", "Create Fixup Commit (fixup!)"),
+                false,
+                cx,
+                {
+                    let oid = oid.clone();
                 let short = short.clone();
                 Box::new(move |this, _w, cx| {
                     let sign = this.sign_commit;
@@ -276,7 +291,7 @@ impl RepoView {
             }))
             .child(make_item(
                 "fixup-autosquash",
-                "Fixup 并 Autosquash…",
+                crate::i18n::tr(lang, "Fixup 并 Autosquash…", "Fixup & Autosquash…"),
                 false,
                 cx,
                 {
@@ -332,7 +347,7 @@ impl RepoView {
             ))
             .child(make_item(
                 "autosquash",
-                "Autosquash 至此提交…",
+                crate::i18n::tr(lang, "Autosquash 至此提交…", "Autosquash to Here…"),
                 false,
                 cx,
                 {
@@ -511,7 +526,7 @@ impl RepoView {
             .child(divider())
             .child(make_item(
                 "view-changes",
-                "查看变更 (Changes)",
+                crate::i18n::tr(lang, "查看变更 (Changes)", "Inspect Changes"),
                 false,
                 cx,
                 {
@@ -523,7 +538,7 @@ impl RepoView {
             ))
             .child(make_item(
                 "view-tree",
-                "浏览文件树 (File Tree)",
+                crate::i18n::tr(lang, "浏览文件树 (File Tree)", "Browse File Tree"),
                 false,
                 cx,
                 {
@@ -534,20 +549,41 @@ impl RepoView {
                 },
             ))
             .child(divider())
-            .child(make_item("copy-sha", "复制 SHA", false, cx, {
-                let oid = oid.clone();
-                Box::new(move |this, _w, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(oid.clone()));
-                    this.notice =
-                        Some((format!("已复制 SHA：{}", &oid[..oid.len().min(10)]), false));
-                })
-            }))
-            .child(make_item("copy-summary", "复制提交标题", false, cx, {
-                Box::new(move |this, _w, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(summary));
-                    this.notice = Some(("已复制提交标题".to_string(), false));
-                })
-            }));
+            .child(make_item(
+                "copy-sha",
+                crate::i18n::tr(lang, "复制 SHA", "Copy SHA"),
+                false,
+                cx,
+                {
+                    let oid = oid.clone();
+                    Box::new(move |this, _w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(oid.clone()));
+                        this.notice = Some((
+                            format!(
+                                "{}: {}",
+                                crate::i18n::tr(lang, "已复制 SHA", "Copied SHA"),
+                                &oid[..oid.len().min(10)]
+                            ),
+                            false,
+                        ));
+                    })
+                },
+            ))
+            .child(make_item(
+                "copy-summary",
+                crate::i18n::tr(lang, "复制提交标题", "Copy Summary"),
+                false,
+                cx,
+                {
+                    Box::new(move |this, _w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary));
+                        this.notice = Some((
+                            crate::i18n::tr(lang, "已复制提交标题", "Copied summary").to_string(),
+                            false,
+                        ));
+                    })
+                },
+            ));
 
         if let Some(hosting) = self
             .repo
@@ -564,7 +600,7 @@ impl RepoView {
             let url = hosting.commit_url(&oid);
             panel = panel.child(make_item(
                 "open-in-browser",
-                "在浏览器打开此提交",
+                crate::i18n::tr(lang, "在浏览器打开此提交", "Open Commit in Browser"),
                 false,
                 cx,
                 Box::new(move |_this, _w, cx| {

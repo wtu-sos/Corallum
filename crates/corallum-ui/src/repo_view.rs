@@ -319,17 +319,42 @@ pub struct RepoView {
 impl RepoView {
     /// Create a view for `repo`.
     pub fn new(repo: Entity<RepoEntity>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let lang = AppState::language(cx);
         let message_input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("提交信息（第一行为标题，空行后为详细说明）")
+            TextareaState::new(window, cx).placeholder(crate::i18n::tr(
+                lang,
+                "提交信息（第一行为标题，空行后为详细说明）",
+                "Commit message (subject on first line, blank line, then body)",
+            ))
         });
-        let filter_grep_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索提交…"));
-        let filter_author_input = cx.new(|cx| InputState::new(window, cx).placeholder("作者"));
-        let filter_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("路径"));
+        let filter_grep_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::tr(
+                lang,
+                "搜索提交…",
+                "Search commits or SHA…",
+            ))
+        });
+        let filter_author_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::tr(lang, "作者", "Author"))
+        });
+        let filter_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::tr(lang, "路径", "Path"))
+        });
         let sidebar_filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
-        let reflog_filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索 SHA / HEAD@{n} / 操作描述…"));
-        let tree_filter_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件或目录…"));
+        let reflog_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::tr(
+                lang,
+                "搜索 SHA / HEAD@{n} / 操作描述…",
+                "Search SHA / HEAD@{n} / message…",
+            ))
+        });
+        let tree_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::tr(
+                lang,
+                "搜索文件或目录…",
+                "Search files or folders…",
+            ))
+        });
         let tree_filter_sub = cx.observe(&tree_filter_input, |this, _, cx| {
             this.on_tree_filter_changed(cx)
         });
@@ -1062,13 +1087,22 @@ impl RepoView {
                 repo.loaded_once,
             )
         };
+        let lang = AppState::language(cx);
         let busy = self.busy_label.is_some();
         let refresh_btn = Button::new("repo-refresh")
             .ghost()
             .compact()
             .icon(widgets::btn_icon("icons/refresh-cw.svg"))
-            .label(if busy { "同步中…" } else { "刷新" })
-            .tooltip("重新读取工作区状态、分支、提交图、Stash 与子模块")
+            .label(if busy {
+                crate::i18n::tr(lang, "同步中…", "Syncing…")
+            } else {
+                crate::i18n::tr(lang, "刷新", "Refresh")
+            })
+            .tooltip(crate::i18n::tr(
+                lang,
+                "重新读取工作区状态、分支、提交图、Stash 与子模块",
+                "Refresh working tree status, branches, graph, stashes, and submodules",
+            ))
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.repo
@@ -1079,7 +1113,11 @@ impl RepoView {
             .compact()
             .icon(widgets::btn_icon("icons/cloud-download.svg"))
             .label("Fetch")
-            .tooltip("从远程仓库拉取最新提交与引用（不修改本地工作区）")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "从远程仓库拉取最新提交与引用（不修改本地工作区）",
+                "Fetch latest commits and refs from remote without modifying working tree",
+            ))
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Fetch, cx)));
         let pull_btn = Button::new("repo-pull")
@@ -1087,7 +1125,11 @@ impl RepoView {
             .compact()
             .icon(widgets::btn_icon("icons/arrow-down-to-line.svg"))
             .label("Pull")
-            .tooltip("从远程仓库拉取并合并到当前分支")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "从远程仓库拉取并合并到当前分支",
+                "Fetch and integrate remote changes into the current branch",
+            ))
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Pull, cx)));
         let push_btn = Button::new("repo-push")
@@ -1095,16 +1137,23 @@ impl RepoView {
             .compact()
             .icon(widgets::btn_icon("icons/arrow-up-from-line.svg"))
             .label("Push")
-            .tooltip("将当前分支的本地提交推送到远程仓库")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "将当前分支的本地提交推送到远程仓库",
+                "Push local commits on the current branch to remote",
+            ))
             .loading(busy)
             .on_click(cx.listener(|this, _, _window, cx| this.run_remote_op(RemoteOp::Push, cx)));
-        let lang = AppState::language(cx);
         let reveal_btn = Button::new("repo-reveal")
             .ghost()
             .compact()
             .icon(widgets::btn_icon("icons/folder-open.svg"))
             .label(crate::i18n::t(lang, "toolbar.reveal"))
-            .tooltip("在资源管理器中显示")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "在资源管理器中显示",
+                "Reveal in file manager",
+            ))
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
                 let platform = AppState::platform(cx);
@@ -1118,7 +1167,7 @@ impl RepoView {
             .compact()
             .icon(widgets::btn_icon("icons/terminal.svg"))
             .label(crate::i18n::t(lang, "toolbar.terminal"))
-            .tooltip("在终端中打开")
+            .tooltip(crate::i18n::tr(lang, "在终端中打开", "Open in terminal"))
             .on_click(cx.listener(|this, _, _window, cx| {
                 let root = this.repo.read(cx).root.clone();
                 let platform = AppState::platform(cx);
@@ -1183,7 +1232,11 @@ impl RepoView {
                 "icons/chevron-down.svg"
             }))
             .label(crate::i18n::t(lang, "toolbar.more"))
-            .tooltip("展开或收起低频工具栏（Git Flow、LFS、补丁、归档）")
+            .tooltip(crate::i18n::tr(
+                lang,
+                "展开或收起低频工具栏（Git Flow、LFS、补丁、归档）",
+                "Expand or collapse secondary tools (Git Flow, LFS, patch, archive)",
+            ))
             .on_click(cx.listener(|this, _, _window, cx| {
                 this.repo_tools_open = !this.repo_tools_open;
                 cx.notify();
@@ -1202,8 +1255,15 @@ impl RepoView {
                             .ghost()
                             .compact()
                             .icon(widgets::btn_icon("icons/undo-2.svg"))
-                            .label("撤销")
-                            .tooltip(format!("撤销上次操作：{undo_label}（Ctrl+Z）"))
+                            .label(crate::i18n::tr(lang, "撤销", "Undo"))
+                            .tooltip(match lang {
+                                corallum_workspace::AppLanguage::ZhCn => {
+                                    format!("撤销上次操作：{undo_label}（Ctrl+Z）")
+                                }
+                                corallum_workspace::AppLanguage::EnUs => {
+                                    format!("Undo last action: {undo_label} (Ctrl+Z)")
+                                }
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.execute_undo(window, cx);
                             })),
@@ -1265,8 +1325,12 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .icon(widgets::btn_icon("icons/file-diff.svg"))
-                .label("应用补丁")
-                .tooltip("使用 git am 将 .patch 补丁文件应用到当前分支")
+                .label(crate::i18n::tr(lang, "应用补丁", "Apply Patch"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "使用 git am 将 .patch 补丁文件应用到当前分支",
+                    "Apply a .patch file using git am",
+                ))
                 .on_click(cx.listener(|_this, _, window, cx| {
                     let entity = cx.entity();
                     dialogs::prompt_input_dialog(
@@ -1296,8 +1360,12 @@ impl RepoView {
                 .ghost()
                 .compact()
                 .icon(widgets::btn_icon("icons/archive.svg"))
-                .label("导出归档")
-                .tooltip("将当前选中提交（或 HEAD）导出为 Zip 归档文件")
+                .label(crate::i18n::tr(lang, "导出归档", "Export Archive"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "将当前选中提交（或 HEAD）导出为 Zip 归档文件",
+                    "Export the selected commit (or HEAD) as a Zip archive",
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let entity = cx.entity();
                     let rev = this
@@ -1340,7 +1408,11 @@ impl RepoView {
                 .compact()
                 .icon(widgets::btn_icon("icons/workflow.svg"))
                 .label("Git Flow")
-                .tooltip("打开 Git Flow 分支工作流对话框（Feature / Release / Hotfix）")
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "打开 Git Flow 分支工作流对话框（Feature / Release / Hotfix）",
+                    "Open Git Flow workflow dialog (Feature / Release / Hotfix)",
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_git_flow_dialog(window, cx);
                 }));
@@ -1349,7 +1421,11 @@ impl RepoView {
                 .compact()
                 .icon(widgets::btn_icon("icons/database.svg"))
                 .label("LFS")
-                .tooltip("打开 Git LFS 管理对话框（状态、追踪规则与文件锁）")
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "打开 Git LFS 管理对话框（状态、追踪规则与文件锁）",
+                    "Open Git LFS manager (status, tracking rules, and locks)",
+                ))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_lfs_dialog(window, cx);
                 }));
@@ -1702,8 +1778,12 @@ impl RepoView {
                 };
                 row.child(
                     btn.compact()
-                        .label("筛选")
-                        .tooltip("展开或折叠提交图搜索与筛选栏")
+                        .label(crate::i18n::tr(lang, "筛选", "Filter"))
+                        .tooltip(crate::i18n::tr(
+                            lang,
+                            "展开或折叠提交图搜索与筛选栏",
+                            "Toggle the commit graph search and filter bar",
+                        ))
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.filter_open = !this.filter_open;
                             cx.notify();
