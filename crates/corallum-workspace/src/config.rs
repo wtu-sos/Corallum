@@ -112,6 +112,30 @@ impl CustomScript {
 }
 
 /// Full document persisted to `<config_dir>/config.toml`.
+/// Untracked file scan strategy passed to `git status --porcelain=v2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusUntrackedMode {
+    /// Show every individual untracked file (`-uall`, default).
+    #[default]
+    All,
+    /// Show untracked files and collapse untracked directories (`-unormal`, faster on large repos).
+    Normal,
+    /// Skip scanning untracked files (`-uno`, fastest).
+    No,
+}
+
+impl StatusUntrackedMode {
+    /// Corresponding Git CLI flag.
+    pub fn git_flag(self) -> &'static str {
+        match self {
+            Self::All => "-uall",
+            Self::Normal => "-unormal",
+            Self::No => "-uno",
+        }
+    }
+}
+
 /// Visual color preset for the UI theme (`default` neutral vs `swiss_coral`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +156,9 @@ pub struct AppConfig {
     /// Active color preset (`default` or `swiss_coral`).
     #[serde(default)]
     pub theme_preset: ThemePreset,
+    /// Untracked file scan mode for `git status` (`all` default, `normal`, or `no`).
+    #[serde(default)]
+    pub status_untracked_mode: StatusUntrackedMode,
     /// Preferred external editor.
     #[serde(default)]
     pub external_editor: ToolSetting,

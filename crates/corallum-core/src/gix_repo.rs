@@ -256,6 +256,9 @@ impl RefsFingerprint {
     }
 }
 
+/// Maximum number of cached commit changed-file lists per repository handle.
+const COMMIT_CHANGES_CACHE_CAPACITY: usize = 64;
+
 /// Thread-safe, read-only handle to a discovered Git repository.
 pub struct GixRepo {
     repo: gix::ThreadSafeRepository,
@@ -264,6 +267,8 @@ pub struct GixRepo {
     common_dir: PathBuf,
     walk_cache: Mutex<Vec<WalkCacheEntry>>,
     remote_refs_cache: Mutex<Option<(RefsFingerprint, Vec<RefInfo>)>>,
+    tracking_cache: Mutex<HashMap<(String, String), (usize, usize)>>,
+    commit_changes_cache: Mutex<Vec<(String, Vec<crate::diff::CommitFileChange>)>>,
 }
 
 impl GixRepo {
@@ -292,6 +297,8 @@ impl GixRepo {
             common_dir,
             walk_cache: Mutex::new(Vec::new()),
             remote_refs_cache: Mutex::new(None),
+            tracking_cache: Mutex::new(HashMap::new()),
+            commit_changes_cache: Mutex::new(Vec::new()),
         })
     }
 
@@ -340,6 +347,97 @@ impl GixRepo {
             .map(|id| id.detach().to_string())
             .ok_or_else(|| RepoError::Gix("HEAD does not resolve to an object".to_string()))?;
         Ok(HeadInfo::Branch { name, oid })
+    }
+
+    /// Look up cached `(ahead, behind)` counts for a `(local_oid, upstream_oid)` pair.
+    pub(crate) fn cached_tracking_ab(
+        &self,
+        local_oid: &str,
+        upstream_oid: &str,
+    ) -> Option<(usize, usize)> {
+        self.tracking_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(local_oid.to_string(), upstream_oid.to_string()))
+            .copied()
+    }
+
+    /// Populate `(local_oid, upstream_oid) -> (ahead, behind)` entries after a
+    /// `git for-each-ref %(upstream:track)` fallback so unchanged branches stay
+    /// zero-subprocess on subsequent refreshes.
+    pub fn record_branch_tracking_cache(
+        &self,
+        tracking: &HashMap<String, crate::ops::BranchTracking>,
+    ) {
+        let repo = self.repo.to_thread_local();
+        let mut pairs = Vec::new();
+        for (name, trk) in tracking {
+            if trk.gone {
+                continue;
+            }
+            let Some(upstream) = &trk.upstream else {
+                continue;
+            };
+            let local_full = format!("refs/heads/{name}");
+            let up_full = format!("refs/remotes/{upstream}");
+            if let (Ok(Some(mut lr)), Ok(Some(mut ur))) = (
+                repo.try_find_reference(local_full.as_str()),
+                repo.try_find_reference(up_full.as_str()),
+            ) && let (Ok(lid), Ok(uid)) = (lr.peel_to_id(), ur.peel_to_id())
+            {
+                pairs.push((
+                    (lid.detach().to_string(), uid.detach().to_string()),
+                    (trk.ahead, trk.behind),
+                ));
+            }
+        }
+        if pairs.is_empty() {
+            return;
+        }
+        let mut cache = self
+            .tracking_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        for (k, v) in pairs {
+            cache.insert(k, v);
+        }
+    }
+
+    /// Retrieve cached changed-file entries for `commit_id` (LRU promoted).
+    pub(crate) fn cached_commit_changes(
+        &self,
+        commit_id: &str,
+    ) -> Option<Vec<crate::diff::CommitFileChange>> {
+        let mut cache = self
+            .commit_changes_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let idx = cache.iter().position(|(id, _)| id == commit_id)?;
+        let entry = cache.remove(idx);
+        let cloned = entry.1.clone();
+        cache.push(entry);
+        Some(cloned)
+    }
+
+    /// Store changed-file entries for `commit_id` in the bounded LRU cache.
+    pub(crate) fn store_commit_changes(
+        &self,
+        commit_id: String,
+        changes: Vec<crate::diff::CommitFileChange>,
+    ) {
+        let mut cache = self
+            .commit_changes_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(idx) = cache.iter().position(|(id, _)| id == &commit_id) {
+            cache.remove(idx);
+        } else if cache.len() >= COMMIT_CHANGES_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push((commit_id, changes));
     }
 
     /// Invalidate cached remote-tracking branch listings so the next

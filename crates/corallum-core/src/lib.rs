@@ -99,8 +99,8 @@ pub use search::{CommitSearchFilter, SearchPage, search_commits};
 pub use stats::{ContributorStat, DEFAULT_STATS_MAX_COMMITS, RepoStats, compute_repo_stats};
 pub use status::{BranchStatus, StatusEntry, WorkingTreeStatus};
 pub use submodule::{
-    SubmoduleInfo, SubmoduleState, list_submodules, read_gitmodules, submodule_sync,
-    submodule_update, write_gitmodules,
+    SubmoduleInfo, SubmoduleState, list_submodules, list_submodules_from_gitmodules,
+    read_gitmodules, submodule_sync, submodule_update, write_gitmodules,
 };
 pub use tree::{
     BlobPreview, DEFAULT_MAX_BLOB_BYTES, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_SEARCH_ENTRIES,

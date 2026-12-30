@@ -22,8 +22,8 @@ use corallum_core::ops::{
 };
 use corallum_core::perf_log::PerfSpan;
 use corallum_core::search::{CommitSearchFilter, search_commits};
-use corallum_core::status::{WorkingTreeStatus, status};
-use corallum_core::submodule::{SubmoduleInfo, list_submodules};
+use corallum_core::status::{WorkingTreeStatus, status_with_untracked_flag};
+use corallum_core::submodule::{SubmoduleInfo, list_submodules, list_submodules_from_gitmodules};
 use corallum_workspace::{RefreshScope, RepoBadgeSummary};
 use gpui_kit::{Context, Subscription};
 
@@ -707,11 +707,18 @@ impl RepoEntity {
         let runner = AppState::runner(cx);
         let root = self.root.clone();
         let git_dir = self.git_dir.clone();
+        let untracked_flag = AppState::get(cx)
+            .config
+            .config()
+            .status_untracked_mode
+            .git_flag();
 
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { compute_status_refresh(scope, root, git_dir, runner) })
+                .spawn(async move {
+                    compute_status_refresh(scope, root, git_dir, untracked_flag, runner)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.status_lane.in_flight = false;
@@ -784,10 +791,14 @@ impl RepoEntity {
                             format!("branch_tracking({repo_label})"),
                             5.0,
                         );
-                        if let Ok(gix) = gix_trk.get_or_open(&key_trk, &root_trk)
-                            && let Some(fast) = corallum_core::list_branch_tracking_fast(&gix)
-                        {
-                            return Ok(fast);
+                        if let Ok(gix) = gix_trk.get_or_open(&key_trk, &root_trk) {
+                            if let Some(fast) = corallum_core::list_branch_tracking_fast(&gix) {
+                                return Ok(fast);
+                            }
+                            let fresh = list_branch_tracking(&runner_trk, &root_trk)
+                                .map_err(|err| err.to_string())?;
+                            gix.record_branch_tracking_cache(&fresh);
+                            return Ok(fresh);
                         }
                         list_branch_tracking(&runner_trk, &root_trk).map_err(|err| err.to_string())
                     })
@@ -811,6 +822,15 @@ impl RepoEntity {
                     self.meta_revision = self.meta_revision.wrapping_add(1);
                 }
             } else {
+                // Immediately populate names/paths/URLs from `.gitmodules` (~0ms)
+                // while the slow `git submodule status --recursive` runs in background.
+                if self.submodules.is_empty() {
+                    let preview = list_submodules_from_gitmodules(&root);
+                    if !preview.is_empty() {
+                        self.submodules = preview;
+                        self.meta_revision = self.meta_revision.wrapping_add(1);
+                    }
+                }
                 let runner_sub = runner.clone();
                 let root_sub = root.clone();
                 cx.spawn(async move |this, cx| {
@@ -1236,6 +1256,7 @@ fn compute_status_refresh(
     scope: RefreshScope,
     root: PathBuf,
     git_dir: PathBuf,
+    untracked_flag: &'static str,
     runner: Arc<CliRunner>,
 ) -> StatusOutcome {
     let repo_label = root
@@ -1248,9 +1269,13 @@ fn compute_status_refresh(
     };
     if scope.contains(RefreshScope::STATUS) {
         let mut s = PerfSpan::start("refresh", format!("status({repo_label})"));
-        let res = status(&runner, &root).map_err(|err| err.to_string());
+        let res = status_with_untracked_flag(&runner, &root, untracked_flag)
+            .map_err(|err| err.to_string());
         if let Ok(ref st) = res {
-            s.set_detail(format!("changes={}", st.total_changes()));
+            s.set_detail(format!(
+                "mode={untracked_flag} changes={}",
+                st.total_changes()
+            ));
         }
         outcome.status = Some(res);
     }

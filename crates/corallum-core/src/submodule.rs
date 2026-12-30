@@ -49,6 +49,25 @@ pub struct SubmoduleInfo {
     pub state: SubmoduleState,
 }
 
+/// Fast zero-subprocess preview of configured submodules parsed directly from
+/// `.gitmodules` (OIDs are empty and state defaults to `Clean` until the
+/// background `git submodule status --recursive` pass finishes).
+pub fn list_submodules_from_gitmodules(repo_path: &Path) -> Vec<SubmoduleInfo> {
+    let url_map = parse_gitmodules_urls(&read_gitmodules(repo_path).unwrap_or_default());
+    let mut out: Vec<SubmoduleInfo> = url_map
+        .into_iter()
+        .map(|(path, (name, url))| SubmoduleInfo {
+            name,
+            path,
+            url,
+            oid: String::new(),
+            state: SubmoduleState::Clean,
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 /// List submodules by combining `git submodule status --recursive` and
 /// `.gitmodules`.
 pub fn list_submodules(

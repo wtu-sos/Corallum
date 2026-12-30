@@ -436,6 +436,238 @@ impl MainShell {
                 )
         });
     }
+
+    /// Open a dedicated Plugins launcher & manager dialog (independent of `Ctrl+P`).
+    pub(super) fn open_plugins_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial_lang = AppState::language(cx);
+        let shell_entity = cx.entity().clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let shell = shell_entity.clone();
+            dialog
+                .title(crate::i18n::tr(initial_lang, "插件", "Plugins"))
+                .width(px(580.))
+                .content(move |content, _, cx| {
+                    let lang = AppState::language(cx);
+                    let theme = cx.theme();
+                    let border = theme.border;
+                    let muted = theme.muted;
+                    let muted_fg = theme.muted_foreground;
+                    let fg = theme.foreground;
+                    let primary = theme.primary;
+                    let success = theme.success;
+                    let danger = theme.danger;
+
+                    let (plugins, plugins_dir) = AppState::plugin_host(cx)
+                        .try_lock()
+                        .map(|h| (h.plugins().to_vec(), h.plugins_dir().to_path_buf()))
+                        .unwrap_or_default();
+
+                    let e_reload = shell.clone();
+                    let pdir_open = plugins_dir.clone();
+                    let mut col = v_flex().w_full().gap_2().pr_2();
+                    col = col.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(plugins_dir.display().to_string()),
+                            )
+                            .child(
+                                Button::new("plug-dlg-reload")
+                                    .outline()
+                                    .compact()
+                                    .label(crate::i18n::tr(lang, "重载插件", "Reload"))
+                                    .on_click(move |_, window, cx| {
+                                        let disabled = AppState::get(cx)
+                                            .config
+                                            .config()
+                                            .disabled_plugins
+                                            .clone();
+                                        if let Ok(mut host) = AppState::plugin_host(cx).lock() {
+                                            host.reload(&disabled);
+                                        }
+                                        e_reload.update(cx, |_, cx| cx.notify());
+                                        window.refresh();
+                                    }),
+                            )
+                            .child(
+                                Button::new("plug-dlg-open-dir")
+                                    .ghost()
+                                    .compact()
+                                    .label(crate::i18n::tr(lang, "打开目录", "Open Folder"))
+                                    .on_click(move |_, _window, cx| {
+                                        let _ = std::fs::create_dir_all(&pdir_open);
+                                        let _ = AppState::platform(cx)
+                                            .reveal_in_file_manager(&pdir_open);
+                                    }),
+                            ),
+                    );
+
+                    if plugins.is_empty() {
+                        col = col.child(div().py_4().text_xs().text_color(muted_fg).child(
+                            crate::i18n::tr(lang, "当前未安装任何插件。", "No plugins installed."),
+                        ));
+                    } else {
+                        for p in plugins {
+                            let pid = p.manifest.id.clone();
+                            let is_active =
+                                matches!(p.status, corallum_plugin::PluginStatus::Active);
+                            let is_disabled =
+                                matches!(p.status, corallum_plugin::PluginStatus::Disabled);
+                            let status_color = match p.status {
+                                corallum_plugin::PluginStatus::Active => success,
+                                corallum_plugin::PluginStatus::Disabled => muted_fg,
+                                corallum_plugin::PluginStatus::Faulted(_) => danger,
+                            };
+                            let e_tog = shell.clone();
+                            let pid_tog = pid.clone();
+
+                            let mut card = v_flex()
+                                .w_full()
+                                .p_2p5()
+                                .gap_1p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .bg(muted.opacity(0.22))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(fg)
+                                                .child(format!(
+                                                    "{} v{}",
+                                                    p.manifest.name, p.manifest.version
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(status_color.opacity(0.14))
+                                                .text_xs()
+                                                .text_color(status_color)
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    p.manifest.runtime.label(),
+                                                    p.status.label()
+                                                )),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            Button::new(format!("plug-dlg-tog-{pid_tog}"))
+                                                .outline()
+                                                .compact()
+                                                .label(if is_disabled {
+                                                    crate::i18n::tr(lang, "启用", "Enable")
+                                                } else {
+                                                    crate::i18n::tr(lang, "禁用", "Disable")
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    let state = cx.global_mut::<AppState>();
+                                                    let list = &mut state
+                                                        .config
+                                                        .config_mut()
+                                                        .disabled_plugins;
+                                                    let enable_now = is_disabled;
+                                                    if enable_now {
+                                                        list.retain(|x| x != &pid_tog);
+                                                    } else if !list.contains(&pid_tog) {
+                                                        list.push(pid_tog.clone());
+                                                    }
+                                                    let _ = state.config.save();
+                                                    if let Ok(mut host) = state.plugin_host.lock() {
+                                                        host.set_enabled(&pid_tog, enable_now);
+                                                    }
+                                                    e_tog.update(cx, |_, cx| cx.notify());
+                                                    window.refresh();
+                                                }),
+                                        ),
+                                );
+
+                            if !p.manifest.description.trim().is_empty() {
+                                card = card.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(p.manifest.description.clone()),
+                                );
+                            }
+                            if let corallum_plugin::PluginStatus::Faulted(err) = &p.status {
+                                card = card.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(danger)
+                                        .child(format!("Error: {err}")),
+                                );
+                            }
+                            if is_active && !p.manifest.commands.is_empty() {
+                                let mut cmd_row = h_flex().w_full().gap_1p5().flex_wrap().pt_1();
+                                for cmd in &p.manifest.commands {
+                                    let sh = shell.clone();
+                                    let p_exec = pid.clone();
+                                    let c_exec = cmd.id.clone();
+                                    cmd_row = cmd_row.child(
+                                        Button::new(format!("plug-dlg-run-{pid}-{c_exec}"))
+                                            .primary()
+                                            .compact()
+                                            .label(cmd.title.clone())
+                                            .on_click(move |_, window, cx| {
+                                                let sh = sh.clone();
+                                                let p_exec = p_exec.clone();
+                                                let c_exec = c_exec.clone();
+                                                window.close_dialog(cx);
+                                                window.defer(cx, move |window, cx| {
+                                                    sh.update(cx, |shell, cx| {
+                                                        shell.run_plugin_command(
+                                                            p_exec, c_exec, window, cx,
+                                                        );
+                                                    });
+                                                });
+                                            }),
+                                    );
+                                }
+                                card = card.child(cmd_row);
+                            }
+                            let _ = primary;
+                            col = col.child(card);
+                        }
+                    }
+
+                    content.child(
+                        div()
+                            .id("plugins-dialog-scroll")
+                            .w_full()
+                            .max_h(px(480.))
+                            .overflow_y_scrollbar()
+                            .child(col),
+                    )
+                })
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .child(
+                            Button::new("plug-dlg-close")
+                                .outline()
+                                .label(crate::i18n::t(initial_lang, "common.close"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .into_any_element(),
+                )
+        });
+    }
 }
 
 fn tone_color(tone: UiTone, cx: &App) -> Hsla {

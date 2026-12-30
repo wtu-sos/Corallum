@@ -567,8 +567,20 @@ pub fn list_branch_tracking_fast(
                             gone: false,
                         },
                     );
+                } else if let Some((ahead, behind)) = gix_repo
+                    .cached_tracking_ab(&local_id.detach().to_string(), &up_id.detach().to_string())
+                {
+                    out.insert(
+                        short,
+                        BranchTracking {
+                            upstream: Some(upstream_short),
+                            ahead,
+                            behind,
+                            gone: false,
+                        },
+                    );
                 } else {
-                    // Diverged branch: fall back to authoritative `git for-each-ref`.
+                    // Uncached diverged branch: fall back once to authoritative `git for-each-ref`.
                     return None;
                 }
             }

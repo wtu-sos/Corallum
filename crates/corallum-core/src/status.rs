@@ -300,9 +300,25 @@ fn push_partitioned(status: &mut WorkingTreeStatus, entry: StatusEntry) {
 /// Run `git status --porcelain=v2 -z -uall --branch` through [`CliRunner`]
 /// (`Read` mode) and parse the result.
 pub fn status(runner: &CliRunner, repo_path: &Path) -> Result<WorkingTreeStatus, CliError> {
+    status_with_untracked_flag(runner, repo_path, "-uall")
+}
+
+/// Run `git status --porcelain=v2 -z <untracked_flag> --branch` through
+/// [`CliRunner`]. `untracked_flag` should be one of `"-uall"`, `"-unormal"`,
+/// or `"-uno"`.
+pub fn status_with_untracked_flag(
+    runner: &CliRunner,
+    repo_path: &Path,
+    untracked_flag: &str,
+) -> Result<WorkingTreeStatus, CliError> {
+    let flag = match untracked_flag {
+        "-unormal" => "-unormal",
+        "-uno" => "-uno",
+        _ => "-uall",
+    };
     let output = runner.run(CliRequest::read(
         repo_path.to_path_buf(),
-        ["status", "--porcelain=v2", "-z", "-uall", "--branch"],
+        ["status", "--porcelain=v2", "-z", flag, "--branch"],
     ))?;
     Ok(WorkingTreeStatus::parse(&output.stdout))
 }

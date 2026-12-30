@@ -1115,35 +1115,38 @@ impl MainShell {
                         AppState::plugin_host(cx)
                             .try_lock()
                             .ok()
-                            .map(|h| h.command_registry().list().to_vec())
-                            .filter(|list| !list.is_empty()),
-                        |row, cmds| {
+                            .map(|h| {
+                                let total = h.plugins().len();
+                                let active = h
+                                    .plugins()
+                                    .iter()
+                                    .filter(|p| {
+                                        matches!(p.status, corallum_plugin::PluginStatus::Active)
+                                    })
+                                    .count();
+                                (total, active)
+                            })
+                            .filter(|(total, _)| *total > 0),
+                        |row, (_total, active_plugins)| {
                             row.child(
                                 Button::new("header-plugins")
                                     .ghost()
                                     .compact()
-                                    .label(format!(
-                                        "{} ({})",
-                                        i18n::t(lang, "header.plugins"),
-                                        cmds.len()
-                                    ))
+                                    .label(if active_plugins > 0 {
+                                        format!(
+                                            "{} ({active_plugins})",
+                                            i18n::t(lang, "header.plugins")
+                                        )
+                                    } else {
+                                        i18n::t(lang, "header.plugins").to_string()
+                                    })
                                     .tooltip(crate::i18n::tr(
                                         lang,
-                                        "打开已安装的插件命令",
-                                        "Open installed plugin commands",
+                                        "打开插件管理与运行窗口",
+                                        "Open Plugins launcher & manager",
                                     ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if cmds.len() == 1 {
-                                            let cmd = &cmds[0];
-                                            this.run_plugin_command(
-                                                cmd.plugin_id.clone(),
-                                                cmd.command_id.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        } else {
-                                            this.toggle_command_palette(window, cx);
-                                        }
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_plugins_dialog(window, cx);
                                     })),
                             )
                         },

@@ -987,9 +987,14 @@ pub fn commit_changed_files_gix(
     use crate::gix_repo::RepoError;
     use gix::object::tree::diff::{Action, Change};
 
+    let key = commit_id.trim();
+    if let Some(cached) = gix_repo.cached_commit_changes(key) {
+        return Ok(cached);
+    }
+
     let mut repo = gix_repo.inner().to_thread_local();
     repo.object_cache_size_if_unset(4 * 1024 * 1024);
-    let oid = gix::ObjectId::from_hex(commit_id.trim().as_bytes())
+    let oid = gix::ObjectId::from_hex(key.as_bytes())
         .map_err(|_| RepoError::InvalidOid(commit_id.to_string()))?;
     let commit = repo.find_commit(oid)?;
     let commit_tree = commit.tree()?;
@@ -1084,6 +1089,7 @@ pub fn commit_changed_files_gix(
         })
         .map_err(|err| RepoError::Gix(err.to_string()))?;
     changes.sort_by(|a, b| a.path.cmp(&b.path));
+    gix_repo.store_commit_changes(key.to_string(), changes.clone());
     Ok(changes)
 }
 

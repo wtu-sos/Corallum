@@ -3,7 +3,8 @@
 //! update channel, and pre-commit hooks (`config.toml`).
 
 use corallum_workspace::{
-    AppLanguage, CustomScript, PreCommitHook, ThemePreset, ToolSetting, UpdateChannel,
+    AppLanguage, CustomScript, PreCommitHook, StatusUntrackedMode, ThemePreset, ToolSetting,
+    UpdateChannel,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -194,6 +195,85 @@ impl MainShell {
                                             )
                                         }),
                                 ),
+                        );
+                    }
+
+                    // Git status untracked file scan mode (default: -uall)
+                    {
+                        let mode = cfg.status_untracked_mode;
+                        let mut mode_row = h_flex().gap_1().flex_wrap().items_center();
+                        for (val, id_sfx, zh, en) in [
+                            (
+                                StatusUntrackedMode::All,
+                                "all",
+                                "全部文件 (-uall)",
+                                "All files (-uall)",
+                            ),
+                            (
+                                StatusUntrackedMode::Normal,
+                                "normal",
+                                "常规 (-unormal)",
+                                "Normal (-unormal)",
+                            ),
+                            (
+                                StatusUntrackedMode::No,
+                                "no",
+                                "忽略未追踪 (-uno)",
+                                "Ignore untracked (-uno)",
+                            ),
+                        ] {
+                            let e_m = entity.clone();
+                            mode_row = mode_row.child(
+                                if mode == val {
+                                    Button::new(format!("set-status-u-{id_sfx}")).primary()
+                                } else {
+                                    Button::new(format!("set-status-u-{id_sfx}")).outline()
+                                }
+                                .compact()
+                                .label(i18n::tr(lang, zh, en))
+                                .tooltip(i18n::tr(
+                                    lang,
+                                    "控制 git status 扫描未追踪文件的粒度；大仓库切换为 -unormal 或 -uno 可显著提速",
+                                    "Controls git status untracked file scanning; -unormal or -uno is much faster on large repos",
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    let state = cx.global_mut::<AppState>();
+                                    state.config.config_mut().status_untracked_mode = val;
+                                    let _ = state.config.save();
+                                    e_m.update(cx, |shell, cx| {
+                                        for tab in &shell.tabs {
+                                            tab.repo.update(cx, |repo, cx| {
+                                                repo.refresh(
+                                                    corallum_workspace::RefreshScope::STATUS,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        cx.notify();
+                                    });
+                                    window.refresh();
+                                }),
+                            );
+                        }
+                        col = col.child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr(
+                                            lang,
+                                            "状态扫描模式 (git status)",
+                                            "Status Scan Mode (git status)",
+                                        )),
+                                )
+                                .child(mode_row)
+                                .child(div().text_xs().text_color(muted_fg).child(i18n::tr(
+                                    lang,
+                                    "默认保持 -uall 显示全部未追踪文件；若第三方大仓库状态刷新较慢，可切换为 -unormal 或 -uno。",
+                                    "Defaults to -uall; switch to -unormal or -uno to speed up large repositories.",
+                                ))),
                         );
                     }
 
