@@ -80,8 +80,8 @@ pub use merge3::{
 pub use operation_state::{RepoOperationInfo, RepoOperationState, detect_operation_state};
 pub use ops::{
     BranchTracking, CommitSignature, DiscardTarget, OpsError, RemoteInfo, SignatureStatus,
-    StashEntry, commit_signature, commit_with_options, list_branch_tracking, list_stashes_fast,
-    parse_commit_signature, parse_upstream_track,
+    StashEntry, commit_signature, commit_with_options, list_branch_tracking,
+    list_branch_tracking_fast, list_stashes_fast, parse_commit_signature, parse_upstream_track,
 };
 pub use patch::{
     PatchError, PatchMode, apply_patch_bytes, build_hunk_patch, build_selected_lines_patch,

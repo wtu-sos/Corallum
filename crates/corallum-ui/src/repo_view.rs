@@ -941,6 +941,8 @@ impl RepoView {
         } else {
             DiffOptions::new()
         };
+        let gix_cache = AppState::gix_cache(cx);
+        let repo_key = self.repo.read(cx).repo_key.clone();
         cx.spawn(async move |this, cx| {
             let selection_bg = selection.clone();
             let result = cx
@@ -961,15 +963,35 @@ impl RepoView {
                             let change_hint = known_change
                                 .as_ref()
                                 .map(|(status, old)| (*status, old.as_deref()));
-                            diff::commit_file_diff_with_hints(
-                                &runner,
-                                &root,
-                                &commit_id,
-                                &path,
-                                parent_ref,
-                                change_hint,
-                                &options,
-                            )
+                            let is_rename_or_copy = change_hint.is_some_and(|(st, _)| {
+                                matches!(st, FileDiffStatus::Renamed | FileDiffStatus::Copied)
+                            });
+                            let gix_try = if !is_rename_or_copy {
+                                gix_cache
+                                    .get_or_open(&repo_key, &root)
+                                    .ok()
+                                    .and_then(|gix| {
+                                        diff::commit_file_diff_gix(
+                                            &gix, &commit_id, &path, &options,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    })
+                            } else {
+                                None
+                            };
+                            match gix_try {
+                                Some(fast) => Ok(fast),
+                                None => diff::commit_file_diff_with_hints(
+                                    &runner,
+                                    &root,
+                                    &commit_id,
+                                    &path,
+                                    parent_ref,
+                                    change_hint,
+                                    &options,
+                                ),
+                            }
                         }
                         DiffSelection::Staged(path) => {
                             diff_span.set_detail(format!("staged path={path}"));

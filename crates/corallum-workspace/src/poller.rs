@@ -123,7 +123,7 @@ fn probe_repo_badge_with_dirs(
     let common_dir = gix.common_dir().to_path_buf();
     let fingerprint = RepoMetaFingerprint::compute(&git_dir, &common_dir);
 
-    let wt = status::status(runner, repo_path).map_err(|err| err.to_string())?;
+    let wt = status::status_fast_normal(runner, repo_path).map_err(|err| err.to_string())?;
     let op = detect_operation_state(&git_dir);
     let stash_count = count_stashes_fast(&common_dir);
 

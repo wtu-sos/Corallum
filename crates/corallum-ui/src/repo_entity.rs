@@ -769,6 +769,8 @@ impl RepoEntity {
         if scope.contains(RefreshScope::REFS) {
             let runner_trk = runner.clone();
             let root_trk = root.clone();
+            let key_trk = repo_key.clone();
+            let gix_trk = gix_cache.clone();
             cx.spawn(async move |this, cx| {
                 let repo_label = root_trk
                     .file_name()
@@ -782,6 +784,11 @@ impl RepoEntity {
                             format!("branch_tracking({repo_label})"),
                             5.0,
                         );
+                        if let Ok(gix) = gix_trk.get_or_open(&key_trk, &root_trk)
+                            && let Some(fast) = corallum_core::list_branch_tracking_fast(&gix)
+                        {
+                            return Ok(fast);
+                        }
                         list_branch_tracking(&runner_trk, &root_trk).map_err(|err| err.to_string())
                     })
                     .await;

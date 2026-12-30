@@ -862,6 +862,119 @@ pub fn untracked_file_diff(
     })
 }
 
+/// Fast in-process single-file commit diff powered directly by `gix` + `similar`
+/// (zero `git.exe` subprocesses).
+///
+/// Returns `Ok(None)` when the file cannot be handled purely by direct path
+/// lookup (e.g. renames/copies or submodules), allowing callers to fall back to
+/// `git diff`.
+pub fn commit_file_diff_gix(
+    gix_repo: &GixRepo,
+    commit_id: &str,
+    path: &str,
+    options: &DiffOptions,
+) -> Result<Option<FileDiff>, crate::gix_repo::RepoError> {
+    use crate::gix_repo::RepoError;
+
+    let mut repo = gix_repo.inner().to_thread_local();
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
+    let clean_path = path.trim().trim_matches('/').replace('\\', "/");
+    let oid = gix::ObjectId::from_hex(commit_id.trim().as_bytes())
+        .map_err(|_| RepoError::InvalidOid(commit_id.to_string()))?;
+    let commit = repo.find_commit(oid)?;
+    let commit_tree = commit.tree()?;
+    let parent_tree = match commit.parent_ids().next() {
+        Some(parent_id) => repo.find_commit(parent_id)?.tree()?,
+        None => repo.empty_tree(),
+    };
+
+    let read_entry = |tree: &gix::Tree<'_>| -> Result<Option<(u32, Vec<u8>)>, RepoError> {
+        let Some(entry) = tree.lookup_entry_by_path(clean_path.as_str())? else {
+            return Ok(None);
+        };
+        if entry.mode().is_tree() || entry.mode().is_commit() {
+            return Ok(None);
+        }
+        let obj = entry.object()?;
+        if obj.kind != gix::object::Kind::Blob {
+            return Ok(None);
+        }
+        Ok(Some((entry.mode().value() as u32, obj.data.to_vec())))
+    };
+
+    let old_opt = read_entry(&parent_tree)?;
+    let new_opt = read_entry(&commit_tree)?;
+    if old_opt.is_none() && new_opt.is_none() {
+        return Ok(None);
+    }
+
+    let (status, old_bytes, new_bytes, old_mode, new_mode) = match (old_opt, new_opt) {
+        (None, Some((nm, nb))) => (FileDiffStatus::Added, Vec::new(), nb, None, Some(nm)),
+        (Some((om, ob)), None) => (FileDiffStatus::Deleted, ob, Vec::new(), Some(om), None),
+        (Some((om, ob)), Some((nm, nb))) => (FileDiffStatus::Modified, ob, nb, Some(om), Some(nm)),
+        (None, None) => return Ok(None),
+    };
+
+    // Binary check (first 8 KiB).
+    let is_binary = old_bytes.iter().take(8000).any(|b| *b == 0)
+        || new_bytes.iter().take(8000).any(|b| *b == 0);
+    if is_binary {
+        return Ok(Some(FileDiff {
+            old_path: (status != FileDiffStatus::Added).then(|| PathBuf::from(&clean_path)),
+            new_path: (status != FileDiffStatus::Deleted).then(|| PathBuf::from(&clean_path)),
+            old_mode,
+            new_mode,
+            status,
+            is_binary: true,
+            is_truncated: false,
+            hunks: Vec::new(),
+            raw_patch: String::new(),
+        }));
+    }
+
+    // Large file guard: fall back to truncation when not force_full.
+    if !options.force_full
+        && (old_bytes.len() > options.limits.max_bytes
+            || new_bytes.len() > options.limits.max_bytes)
+    {
+        return Ok(Some(FileDiff {
+            old_path: (status != FileDiffStatus::Added).then(|| PathBuf::from(&clean_path)),
+            new_path: (status != FileDiffStatus::Deleted).then(|| PathBuf::from(&clean_path)),
+            old_mode,
+            new_mode,
+            status,
+            is_binary: false,
+            is_truncated: true,
+            hunks: Vec::new(),
+            raw_patch: String::new(),
+        }));
+    }
+
+    let old_text = String::from_utf8_lossy(&old_bytes);
+    let new_text = String::from_utf8_lossy(&new_bytes);
+    let old_hdr = if status == FileDiffStatus::Added {
+        "/dev/null".to_string()
+    } else {
+        format!("a/{clean_path}")
+    };
+    let new_hdr = if status == FileDiffStatus::Deleted {
+        "/dev/null".to_string()
+    } else {
+        format!("b/{clean_path}")
+    };
+    let unified = similar::TextDiff::from_lines(old_text.as_ref(), new_text.as_ref())
+        .unified_diff()
+        .context_radius(3)
+        .header(&old_hdr, &new_hdr)
+        .to_string();
+    let raw_patch = format!("diff --git a/{clean_path} b/{clean_path}\n{unified}");
+    let mut parsed = single_file_diff(&raw_patch, &clean_path, options);
+    parsed.status = status;
+    parsed.old_mode = old_mode;
+    parsed.new_mode = new_mode;
+    Ok(Some(parsed))
+}
+
 /// Fast in-process commit changed-file listing powered directly by `gix` tree
 /// diff (zero `git.exe` subprocesses).
 ///
@@ -874,7 +987,8 @@ pub fn commit_changed_files_gix(
     use crate::gix_repo::RepoError;
     use gix::object::tree::diff::{Action, Change};
 
-    let repo = gix_repo.inner().to_thread_local();
+    let mut repo = gix_repo.inner().to_thread_local();
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
     let oid = gix::ObjectId::from_hex(commit_id.trim().as_bytes())
         .map_err(|_| RepoError::InvalidOid(commit_id.to_string()))?;
     let commit = repo.find_commit(oid)?;
@@ -888,6 +1002,11 @@ pub fn commit_changed_files_gix(
     let mut diff_platform = parent_tree
         .changes()
         .map_err(|err| RepoError::Gix(err.to_string()))?;
+    diff_platform.options(|opts| {
+        // Explicitly disable blob similarity/rename detection so tree diffs stay
+        // pure tree-object comparisons (< 10ms even on 200+ file commits).
+        opts.track_rewrites(None);
+    });
     diff_platform
         .for_each_to_obtain_tree(&commit_tree, |change| {
             match change {

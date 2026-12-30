@@ -307,6 +307,20 @@ pub fn status(runner: &CliRunner, repo_path: &Path) -> Result<WorkingTreeStatus,
     Ok(WorkingTreeStatus::parse(&output.stdout))
 }
 
+/// Faster badge-oriented variant using `-unormal` (collapses untracked
+/// directories instead of enumerating every nested file). Use [`status`] when
+/// individual untracked file paths are required for staging/discarding.
+pub fn status_fast_normal(
+    runner: &CliRunner,
+    repo_path: &Path,
+) -> Result<WorkingTreeStatus, CliError> {
+    let output = runner.run(CliRequest::read(
+        repo_path.to_path_buf(),
+        ["status", "--porcelain=v2", "-z", "-unormal", "--branch"],
+    ))?;
+    Ok(WorkingTreeStatus::parse(&output.stdout))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

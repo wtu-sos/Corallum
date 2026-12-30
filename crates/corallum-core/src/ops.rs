@@ -506,6 +506,77 @@ pub fn parse_upstream_track(raw: &str) -> (usize, usize, bool) {
     (ahead, behind, gone)
 }
 
+/// Fast in-process upstream tracking calculation using `gix` config & refs.
+///
+/// For up-to-date branches (`local_oid == upstream_oid`), returns `(0, 0, false)`
+/// immediately without spawning `git.exe`. Returns `None` if any branch has
+/// diverged from its upstream so the caller can fall back to the authoritative
+/// `git for-each-ref` batch only when needed.
+pub fn list_branch_tracking_fast(
+    gix_repo: &crate::gix_repo::GixRepo,
+) -> Option<HashMap<String, BranchTracking>> {
+    let repo = gix_repo.inner().to_thread_local();
+    let cfg = repo.config_snapshot();
+    let mut out = HashMap::new();
+    let refs = repo.references().ok()?;
+    let local_iter = refs.local_branches().ok()?;
+    for item in local_iter {
+        let mut r = item.ok()?;
+        let short = r.name().shorten().to_string();
+        let remote_key = format!("branch.{short}.remote");
+        let Some(remote) = cfg.string(&remote_key) else {
+            continue;
+        };
+        let merge_key = format!("branch.{short}.merge");
+        let Some(merge) = cfg.string(&merge_key) else {
+            continue;
+        };
+        let remote_s = remote.to_string();
+        let merge_s = merge.to_string();
+        let merge_short = merge_s
+            .strip_prefix("refs/heads/")
+            .unwrap_or(merge_s.as_str());
+        let upstream_full = format!("refs/remotes/{remote_s}/{merge_short}");
+        let upstream_short = format!("{remote_s}/{merge_short}");
+        let Ok(local_id) = r.peel_to_id() else {
+            return None;
+        };
+        match repo.try_find_reference(upstream_full.as_str()).ok()? {
+            None => {
+                out.insert(
+                    short,
+                    BranchTracking {
+                        upstream: Some(upstream_short),
+                        ahead: 0,
+                        behind: 0,
+                        gone: true,
+                    },
+                );
+            }
+            Some(mut up_ref) => {
+                let Ok(up_id) = up_ref.peel_to_id() else {
+                    return None;
+                };
+                if local_id.detach() == up_id.detach() {
+                    out.insert(
+                        short,
+                        BranchTracking {
+                            upstream: Some(upstream_short),
+                            ahead: 0,
+                            behind: 0,
+                            gone: false,
+                        },
+                    );
+                } else {
+                    // Diverged branch: fall back to authoritative `git for-each-ref`.
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Fetch upstream tracking counts (`ahead` / `behind` / `gone`) for all local
 /// branches in a single batched `git for-each-ref` call.
 pub fn list_branch_tracking(
