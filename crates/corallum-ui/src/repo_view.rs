@@ -2139,6 +2139,10 @@ impl RepoView {
                         }
                     }
                     Err(err) => {
+                        corallum_core::perf_log::app_error(
+                            "op",
+                            format!("{label_owned} failed: {err}"),
+                        );
                         this.notice = Some((format!("{label_owned} 失败：{err}"), true));
                         let (rp, br) = {
                             let r = this.repo.read(cx);

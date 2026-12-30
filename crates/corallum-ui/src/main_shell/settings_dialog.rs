@@ -1113,14 +1113,42 @@ impl MainShell {
                     }
 
                     col = col.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(format!(
-                                "{} {}",
-                                i18n::t(lang, "settings.config_file"),
-                                config_path.display()
-                            )),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(format!(
+                                        "{} {}",
+                                        i18n::t(lang, "settings.config_file"),
+                                        config_path.display()
+                                    )),
+                            )
+                            .child(
+                                Button::new("settings-open-logs")
+                                    .ghost()
+                                    .compact()
+                                    .label(i18n::tr(lang, "打开日志目录", "Open Logs Folder"))
+                                    .tooltip(i18n::tr(
+                                        lang,
+                                        "在文件管理器中打开性能日志与运行日志目录",
+                                        "Open the folder containing perf and runtime log files",
+                                    ))
+                                    .on_click(|_, _window, cx| {
+                                        let dir = corallum_core::perf_log::log_dir()
+                                            .unwrap_or_else(|| {
+                                                AppState::platform(cx).cache_dir().join("logs")
+                                            });
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        let _ = AppState::platform(cx).reveal_in_file_manager(&dir);
+                                    }),
+                            ),
                     );
 
                     content.child(

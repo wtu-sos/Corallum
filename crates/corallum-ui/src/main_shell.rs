@@ -537,6 +537,10 @@ impl MainShell {
                 cx.notify();
             }
             Err(err) => {
+                corallum_core::perf_log::app_error(
+                    "ui",
+                    format!("open_repo_tab failed for {}: {err}", path.display()),
+                );
                 self.manager_error = Some(format!("无法打开仓库：{err}"));
                 self.manager_open = true;
                 self.reconcile_watchers_and_poller(cx);
@@ -1461,6 +1465,17 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
     if let Some(path) = corallum_core::perf_log::init(&log_dir) {
         eprintln!("Corallum perf log: {}", path.display());
     }
+    if let Some(rpath) = corallum_core::perf_log::runtime_log_path() {
+        eprintln!("Corallum runtime log: {}", rpath.display());
+    }
+    corallum_core::perf_log::app_info(
+        "startup",
+        format!(
+            "launching Corallum v{} initial_repo={:?}",
+            env!("CARGO_PKG_VERSION"),
+            initial_repo
+        ),
+    );
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {

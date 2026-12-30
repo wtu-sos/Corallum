@@ -14,14 +14,6 @@ use crate::app_state::AppState;
 use crate::dialogs;
 use crate::i18n;
 
-const PRESET_COLORS: &[(&str, &str)] = &[
-    ("蓝", "#4F8EF7"),
-    ("绿", "#2EB872"),
-    ("紫", "#8B5CF6"),
-    ("橙", "#F59E0B"),
-    ("红", "#EF4444"),
-];
-
 impl MainShell {
     /// Open dialog to create a new named Workspace.
     pub(super) fn open_create_workspace_dialog(
@@ -295,11 +287,7 @@ impl MainShell {
                         let is_active = active_id == Some(ws_id);
                         let label = format!("{} ({} 仓库)", ws.name, ws.repos.len());
                         let entity_sel = entity.clone();
-                        let entity_color = entity.clone();
                         let entity_del = entity.clone();
-                        let next_color = next_preset_color(ws.color.as_deref());
-                        let color_name = next_color.0;
-                        let color_hex = next_color.1.to_string();
                         col = col.child(
                             h_flex()
                                 .w_full()
@@ -329,30 +317,6 @@ impl MainShell {
                                             window.close_dialog(cx);
                                         },
                                     ),
-                                )
-                                .child(
-                                    Button::new(format!("ws-color-{ws_id}"))
-                                        .ghost()
-                                        .compact()
-                                        .label(format!("色:{color_name}"))
-                                        .tooltip(crate::i18n::tr(
-                                            lang,
-                                            "切换该工作区的标识颜色",
-                                            "Cycle workspace accent color",
-                                        ))
-                                        .on_click(move |_, _window, cx| {
-                                            let name = cx
-                                                .global::<AppState>()
-                                                .workspaces
-                                                .get(ws_id)
-                                                .map(|w| w.name.clone())
-                                                .unwrap_or_default();
-                                            let _ = cx
-                                                .global_mut::<AppState>()
-                                                .workspaces
-                                                .update_meta(ws_id, name, Some(color_hex.clone()));
-                                            entity_color.update(cx, |_, cx| cx.notify());
-                                        }),
                                 )
                                 .child(
                                     Button::new(format!("ws-del-{ws_id}"))
@@ -468,12 +432,4 @@ impl MainShell {
                 )
         });
     }
-}
-
-fn next_preset_color(current: Option<&str>) -> (&'static str, &'static str) {
-    let idx = current
-        .and_then(|c| PRESET_COLORS.iter().position(|(_, hex)| *hex == c))
-        .map(|i| (i + 1) % PRESET_COLORS.len())
-        .unwrap_or(0);
-    PRESET_COLORS[idx]
 }

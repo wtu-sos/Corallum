@@ -225,6 +225,10 @@ pub fn dispatch_event(
                     match prepared.execute(&*platform, &ctx) {
                         Ok(res) => out.push((can_notify, res)),
                         Err(err) => {
+                            corallum_core::perf_log::app_error(
+                                "plugin",
+                                format!("event {event:?} failed in plugin '{pid}': {err}"),
+                            );
                             if let Ok(mut host) = plugin_host.lock() {
                                 host.mark_faulted(&pid, err.to_string());
                             }
@@ -445,6 +449,10 @@ pub fn invoke_from_repo_view(
                     }
                 }
                 Err(err) => {
+                    corallum_core::perf_log::app_error(
+                        "plugin",
+                        format!("plugin command failed: {err}"),
+                    );
                     view.update(cx, |rv, cx| {
                         rv.notice = Some((format!("插件执行失败：{err}"), true));
                         cx.notify();

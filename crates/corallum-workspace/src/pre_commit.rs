@@ -437,6 +437,31 @@ fn execute_one_hook(
         &stderr,
     );
 
+    match &status {
+        HookStatus::Passed => corallum_core::perf_log::app_info(
+            "hook",
+            format!("hook '{}' passed in {duration_ms}ms", hook.name),
+        ),
+        HookStatus::Failed { exit_code, reason } => corallum_core::perf_log::app_error(
+            "hook",
+            format!(
+                "hook '{}' failed (exit={exit_code:?}, {duration_ms}ms): {reason}",
+                hook.name
+            ),
+        ),
+        HookStatus::TimedOut { timeout_secs } => corallum_core::perf_log::app_error(
+            "hook",
+            format!(
+                "hook '{}' timed out after {timeout_secs}s ({duration_ms}ms)",
+                hook.name
+            ),
+        ),
+        HookStatus::Interrupted => corallum_core::perf_log::app_warn(
+            "hook",
+            format!("hook '{}' interrupted ({duration_ms}ms)", hook.name),
+        ),
+    }
+
     HookResult {
         hook_id: hook.id.clone(),
         name: hook.name.clone(),
