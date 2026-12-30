@@ -53,6 +53,7 @@ actions!(
         ToggleCommandPalette,
         DismissOverlay,
         UndoLastAction,
+        FocusSearch,
         PaletteNext,
         PalettePrev,
         PaletteConfirm,
@@ -506,6 +507,14 @@ impl MainShell {
                         cx.notify();
                     }
                 });
+                let (repo_path_str, repo_branch) = {
+                    let r = repo.read(cx);
+                    (
+                        r.root.display().to_string(),
+                        r.status.branch.branch.clone().unwrap_or_default(),
+                    )
+                };
+                let opened_view = view.clone();
                 self.tabs.push(RepoTab {
                     repo,
                     view,
@@ -516,6 +525,15 @@ impl MainShell {
                 self.manager_error = None;
                 self.reconcile_watchers_and_poller(cx);
                 self.persist(cx);
+                crate::plugin_bridge::dispatch_event(
+                    corallum_plugin::PluginEventKind::RepoOpened,
+                    repo_path_str,
+                    repo_branch,
+                    String::new(),
+                    String::new(),
+                    Some(opened_view),
+                    cx,
+                );
                 cx.notify();
             }
             Err(err) => {
@@ -753,6 +771,11 @@ impl MainShell {
                 }
             }
             let active_key_set: HashSet<String> = active.iter().map(|(k, _)| k.clone()).collect();
+            let open_tab_keys: HashSet<String> = self
+                .tabs
+                .iter()
+                .map(|tab| tab.repo.read(cx).repo_key.clone())
+                .collect();
             let pinned_key_set: HashSet<String> = pinned
                 .iter()
                 .take(MAX_WATCHERS.saturating_sub(active.len()))
@@ -760,7 +783,11 @@ impl MainShell {
                 .collect();
             let poll_targets = all_ws_repos
                 .into_iter()
-                .filter(|(k, _)| !active_key_set.contains(k) && !pinned_key_set.contains(k))
+                .filter(|(k, _)| {
+                    !active_key_set.contains(k)
+                        && !pinned_key_set.contains(k)
+                        && !open_tab_keys.contains(k)
+                })
                 .map(|(repo_key, repo_path)| PollTarget {
                     repo_key,
                     repo_path,
@@ -1302,6 +1329,12 @@ fn attach_shell_actions(root: Stateful<Div>, cx: &mut Context<MainShell>) -> Sta
             view.update(cx, |v, cx| v.execute_undo(window, cx));
         }
     }))
+    .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+        if let Some(tab) = this.active_tab.and_then(|idx| this.tabs.get(idx)) {
+            let view = tab.view.clone();
+            view.update(cx, |v, cx| v.focus_active_search(window, cx));
+        }
+    }))
     .on_action(cx.listener(|this, _: &PaletteNext, _window, cx| {
         if this.palette_open {
             this.palette_move_selection(1, cx);
@@ -1357,6 +1390,7 @@ fn register_key_bindings(cx: &mut App) {
         KeyBinding::new("ctrl-p", ToggleCommandPalette, Some("CorallumShell")),
         KeyBinding::new("ctrl-shift-p", ToggleCommandPalette, Some("CorallumShell")),
         KeyBinding::new("ctrl-z", UndoLastAction, Some("CorallumShell")),
+        KeyBinding::new("ctrl-f", FocusSearch, Some("CorallumShell")),
         KeyBinding::new("escape", DismissOverlay, Some("CorallumShell")),
         KeyBinding::new("down", PaletteNext, Some("CorallumShell")),
         KeyBinding::new("up", PalettePrev, Some("CorallumShell")),
@@ -1381,10 +1415,11 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
     if let Some(path) = corallum_core::perf_log::init(&log_dir) {
         eprintln!("Corallum perf log: {}", path.display());
     }
-    let _boot_span = corallum_core::perf_log::PerfSpan::start("startup", "app_init_to_window");
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
+            let boot_span =
+                corallum_core::perf_log::PerfSpan::start("startup", "app_init_to_window");
             let s1 = corallum_core::perf_log::PerfSpan::start("startup", "ui_kit::init");
             ui_kit::init(cx);
             drop(s1);
@@ -1395,6 +1430,7 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
             let s3 = corallum_core::perf_log::PerfSpan::start("startup", "open_main_window");
             open_main_window(cx, initial_repo);
             drop(s3);
+            drop(boot_span);
         });
 }
 

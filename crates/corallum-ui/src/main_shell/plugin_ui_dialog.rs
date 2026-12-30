@@ -316,6 +316,9 @@ impl MainShell {
                         self.show_plugin_notice(format!("已阻止打开不安全链接：{err}"), true, cx);
                     }
                 },
+                PluginEffect::ShowMarkdownDialog { title, markdown } => {
+                    crate::plugin_bridge::show_markdown_dialog(window, cx, title, markdown);
+                }
                 PluginEffect::ApplyTheme { style } => {
                     crate::ui_kit::apply_plugin_theme(cx, *style);
                     window.refresh();

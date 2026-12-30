@@ -10,7 +10,8 @@ use corallum_platform::PlatformServices;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{
-    PluginCommandDescriptor, PluginEventKind, PluginManifest, PluginPermission, PluginRuntimeKind,
+    PluginCommandDescriptor, PluginEventKind, PluginManifest, PluginMountPoint, PluginPermission,
+    PluginRuntimeKind,
 };
 use crate::process_runtime::{DEFAULT_PLUGIN_TIMEOUT, call_process_plugin};
 use crate::ui::{PluginEffect, PluginUiView};
@@ -90,6 +91,7 @@ pub struct RegisteredPluginCommand {
     pub command_id: String,
     pub title: String,
     pub category: String,
+    pub mount: Vec<PluginMountPoint>,
 }
 
 /// Errors produced by [`PluginHost`].
@@ -120,6 +122,15 @@ impl CommandRegistry {
         &self.commands
     }
 
+    /// Return all active plugin commands mounted at `mount`.
+    pub fn commands_for_mount(&self, mount: PluginMountPoint) -> Vec<RegisteredPluginCommand> {
+        self.commands
+            .iter()
+            .filter(|cmd| cmd.mount.contains(&mount))
+            .cloned()
+            .collect()
+    }
+
     pub fn rebuild(&mut self, plugins: &[LoadedPlugin]) {
         self.commands.clear();
         for p in plugins {
@@ -136,6 +147,7 @@ impl CommandRegistry {
                     } else {
                         cmd.category.clone()
                     },
+                    mount: cmd.mount.clone(),
                 });
             }
         }

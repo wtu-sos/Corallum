@@ -617,8 +617,10 @@ impl RepoView {
             ChangeKind::Unstaged => DiffSelection::Unstaged(path.clone()),
             ChangeKind::Untracked => DiffSelection::Untracked(path.clone()),
         };
-        let selected = self.diff_selection.as_ref() == Some(&selection);
+        let selected = self.diff_selection.as_ref() == Some(&selection)
+            || self.selected_change_paths.contains(&path);
         let selection_click = selection.clone();
+        let multi_path = path.clone();
         let dbl_path = path.clone();
         let ctx_path = path.clone();
         let repo_root = self.repo.read(cx).root.clone();
@@ -635,7 +637,7 @@ impl RepoView {
             .pl(indent)
             .pr_2()
             .py_1()
-            .rounded_md()
+            .rounded_none()
             .gap_2()
             .items_center()
             .cursor_pointer()
@@ -677,6 +679,15 @@ impl RepoView {
                     }
                     return;
                 }
+                if ev.modifiers().control || ev.modifiers().platform {
+                    if !this.selected_change_paths.remove(&multi_path) {
+                        this.selected_change_paths.insert(multi_path.clone());
+                    }
+                    cx.notify();
+                    return;
+                }
+                this.selected_change_paths.clear();
+                this.selected_change_paths.insert(multi_path.clone());
                 this.inspector_mode = super::InspectorMode::Changes;
                 this.load_diff(selection_click.clone(), false, cx);
                 cx.notify();
@@ -816,7 +827,12 @@ impl RepoView {
                             ),
                         ),
                 };
-                menu.separator()
+                let file_menu_plugins = crate::plugin_bridge::mounted_commands(
+                    _cx,
+                    corallum_plugin::PluginMountPoint::FileMenu,
+                );
+                let mut menu = menu
+                    .separator()
                     .item(PopupMenuItem::new("复制路径").on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
                     }))
@@ -825,7 +841,86 @@ impl RepoView {
                             let platform = AppState::platform(cx);
                             let _ = platform.reveal_in_file_manager(&full_path);
                         }),
-                    )
+                    );
+                let batch_paths: Vec<String> = {
+                    let set = &entity.read(_cx).selected_change_paths;
+                    if set.len() > 1 && set.contains(&ctx_path) {
+                        set.iter().cloned().collect()
+                    } else {
+                        vec![]
+                    }
+                };
+                if !batch_paths.is_empty() {
+                    let count = batch_paths.len();
+                    let bp_stage = batch_paths.clone();
+                    let bp_unstage = batch_paths;
+                    let e_bs = entity.clone();
+                    let e_bu = entity.clone();
+                    menu = menu
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(format!("批量暂存选中 ({count})")).on_click(
+                                move |_, _, cx| {
+                                    let paths = bp_stage.clone();
+                                    e_bs.update(cx, |this, cx| {
+                                        this.selected_change_paths.clear();
+                                        this.run_simple_op_scoped(
+                                            "批量暂存",
+                                            RefreshScope::STATUS,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::stage_files(&runner, &root, &paths)
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            ),
+                        )
+                        .item(
+                            PopupMenuItem::new(format!("批量取消暂存选中 ({count})")).on_click(
+                                move |_, _, cx| {
+                                    let paths = bp_unstage.clone();
+                                    e_bu.update(cx, |this, cx| {
+                                        this.selected_change_paths.clear();
+                                        this.run_simple_op_scoped(
+                                            "批量取消暂存",
+                                            RefreshScope::STATUS,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::unstage_files(&runner, &root, &paths, unborn)
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            ),
+                        );
+                }
+                if !file_menu_plugins.is_empty() {
+                    menu = menu.separator();
+                    for cmd in file_menu_plugins {
+                        let pid = cmd.plugin_id.clone();
+                        let cid = cmd.command_id.clone();
+                        let fpath = ctx_path.clone();
+                        let view = entity.clone();
+                        menu = menu.item(PopupMenuItem::new(cmd.title).on_click(
+                            move |_, window, cx| {
+                                crate::plugin_bridge::invoke_from_repo_view(
+                                    view.clone(),
+                                    pid.clone(),
+                                    cid.clone(),
+                                    None,
+                                    None,
+                                    Some(fpath.clone()),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ));
+                    }
+                }
+                menu
             });
         if selected {
             row = row.bg(primary.opacity(0.12));
@@ -1309,6 +1404,23 @@ impl RepoView {
                         });
                         this.amend_mode = false;
                         this.pre_amend_draft = None;
+                        let branch_now = this
+                            .repo
+                            .read(cx)
+                            .status
+                            .branch
+                            .branch
+                            .clone()
+                            .unwrap_or_default();
+                        crate::plugin_bridge::dispatch_event(
+                            corallum_plugin::PluginEventKind::CommitCreated,
+                            root.display().to_string(),
+                            branch_now,
+                            String::new(),
+                            String::new(),
+                            Some(cx.entity()),
+                            cx,
+                        );
                         let key = platform.repo_path_key(&root);
                         {
                             let state = cx.global_mut::<AppState>();

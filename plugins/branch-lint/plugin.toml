@@ -1,0 +1,15 @@
+id = "branch-lint"
+name = "分支命名规范检查"
+version = "0.1.0"
+description = "订阅 branch_checked_out 事件并在分支右键菜单/Inspector 标签提供规范检查（feature/*、fix/*、release/*、hotfix/*、main/master/develop）。"
+runtime = "process"
+entry = "run.cmd"
+permissions = ["read_repo", "notify_ui"]
+events = ["branch_checked_out"]
+
+[[commands]]
+id = "check"
+title = "分支规范检查"
+category = "Plugins"
+when_clause = "repo_open"
+mount = ["branch_menu", "inspector_tab"]

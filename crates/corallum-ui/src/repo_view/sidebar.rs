@@ -1651,94 +1651,101 @@ impl RepoView {
                 let e_del = entity.clone();
 
                 let can_merge_rebase = !is_current && oid_opt.is_some();
-                menu.item(
-                    PopupMenuItem::new("Jump to Latest Commit")
-                        .disabled(oid_jmp.is_none())
-                        .on_click(move |_, _, cx| {
-                            if let Some(oid) = oid_jmp.clone() {
-                                let rk = key_jmp.clone();
-                                e_jmp.update(cx, |this, cx| {
-                                    this.jump_to_commit_in_graph(oid, Some((rk, is_current)), cx);
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new("Jump to Latest Commit")
+                            .disabled(oid_jmp.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(oid) = oid_jmp.clone() {
+                                    let rk = key_jmp.clone();
+                                    e_jmp.update(cx, |this, cx| {
+                                        this.jump_to_commit_in_graph(
+                                            oid,
+                                            Some((rk, is_current)),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!("Checkout '{name}'"))
+                            .disabled(is_current)
+                            .on_click(move |_, _, cx| {
+                                let target = n_co.clone();
+                                e_co.update(cx, |this, cx| {
+                                    this.run_simple_op_scoped(
+                                        "切换分支",
+                                        RefreshScope::STATUS
+                                            | RefreshScope::REFS
+                                            | RefreshScope::GRAPH
+                                            | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            ops::checkout_branch(&runner, &root, &target)
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
                                 });
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(format!("Checkout '{name}'"))
-                        .disabled(is_current)
-                        .on_click(move |_, _, cx| {
-                            let target = n_co.clone();
-                            e_co.update(cx, |this, cx| {
-                                this.run_simple_op_scoped(
-                                    "切换分支",
-                                    RefreshScope::STATUS
-                                        | RefreshScope::REFS
-                                        | RefreshScope::GRAPH
-                                        | RefreshScope::OPERATION_STATE,
-                                    cx,
-                                    move |runner, root| {
-                                        ops::checkout_branch(&runner, &root, &target)
-                                            .map_err(|err| err.to_string())
-                                    },
-                                );
-                            });
-                        }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(format!("Merge '{name}' into '{head_label}'…"))
-                        .disabled(!can_merge_rebase)
-                        .on_click(move |_, _, cx| {
-                            let target = n_m.clone();
-                            let gd = gd_m.clone();
-                            e_m.update(cx, |this, cx| {
-                                this.run_simple_op_scoped(
-                                    "合并分支",
-                                    RefreshScope::STATUS
-                                        | RefreshScope::REFS
-                                        | RefreshScope::GRAPH
-                                        | RefreshScope::OPERATION_STATE,
-                                    cx,
-                                    move |runner, root| {
-                                        advanced_ops::merge(
-                                            &runner,
-                                            &root,
-                                            &gd,
-                                            &target,
-                                            MergeOptions::default(),
-                                        )
-                                        .map(|_| ())
-                                        .map_err(|err| err.to_string())
-                                    },
-                                );
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(format!("Rebase '{head_label}' on '{name}'…"))
-                        .disabled(!can_merge_rebase)
-                        .on_click(move |_, _, cx| {
-                            let target = n_rb.clone();
-                            let gd = gd_rb.clone();
-                            e_rb.update(cx, |this, cx| {
-                                this.run_simple_op_scoped(
-                                    "变基",
-                                    RefreshScope::STATUS
-                                        | RefreshScope::REFS
-                                        | RefreshScope::GRAPH
-                                        | RefreshScope::OPERATION_STATE,
-                                    cx,
-                                    move |runner, root| {
-                                        advanced_ops::rebase(&runner, &root, &gd, &target)
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(format!("Merge '{name}' into '{head_label}'…"))
+                            .disabled(!can_merge_rebase)
+                            .on_click(move |_, _, cx| {
+                                let target = n_m.clone();
+                                let gd = gd_m.clone();
+                                e_m.update(cx, |this, cx| {
+                                    this.run_simple_op_scoped(
+                                        "合并分支",
+                                        RefreshScope::STATUS
+                                            | RefreshScope::REFS
+                                            | RefreshScope::GRAPH
+                                            | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::merge(
+                                                &runner,
+                                                &root,
+                                                &gd,
+                                                &target,
+                                                MergeOptions::default(),
+                                            )
                                             .map(|_| ())
                                             .map_err(|err| err.to_string())
-                                    },
-                                );
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(format!("Interactive Rebase '{head_label}' on '{name}'…"))
+                                        },
+                                    );
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!("Rebase '{head_label}' on '{name}'…"))
+                            .disabled(!can_merge_rebase)
+                            .on_click(move |_, _, cx| {
+                                let target = n_rb.clone();
+                                let gd = gd_rb.clone();
+                                e_rb.update(cx, |this, cx| {
+                                    this.run_simple_op_scoped(
+                                        "变基",
+                                        RefreshScope::STATUS
+                                            | RefreshScope::REFS
+                                            | RefreshScope::GRAPH
+                                            | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::rebase(&runner, &root, &gd, &target)
+                                                .map(|_| ())
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!(
+                            "Interactive Rebase '{head_label}' on '{name}'…"
+                        ))
                         .disabled(!can_merge_rebase)
                         .on_click(move |_, window, cx| {
                             if let Some(oid) = oid_irb.clone() {
@@ -1747,121 +1754,176 @@ impl RepoView {
                                 });
                             }
                         }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
-                        let base = n_nb.clone();
-                        let entity = e_nb.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            "新建分支",
-                            format!("基于 `{base}` 创建新的本地分支："),
-                            "例如：feature/my-change",
-                            None,
-                            "创建",
-                            false,
-                            move |new_name, _window, cx| {
-                                let base = base.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
-                                        "新建分支",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
-                                        cx,
-                                        move |runner, root| {
-                                            ops::create_branch(
-                                                &runner,
-                                                &root,
-                                                &new_name,
-                                                Some(&base),
-                                            )
-                                            .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                });
-                            },
-                        );
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
-                        let base = n_nt.clone();
-                        let entity = e_nt.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            "新建标签",
-                            format!("在 `{base}` 上创建轻量标签："),
-                            "例如：v1.0.0",
-                            None,
-                            "创建",
-                            false,
-                            move |tag_name, _window, cx| {
-                                let base = base.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
-                                        "新建标签",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
-                                        cx,
-                                        move |runner, root| {
-                                            ops::create_tag(
-                                                &runner,
-                                                &root,
-                                                &tag_name,
-                                                Some(&base),
-                                                None,
-                                            )
-                                            .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                });
-                            },
-                        );
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
-                        let old = n_rn.clone();
-                        let initial = old.clone();
-                        let entity = e_rn.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            format!("重命名分支：{old}"),
-                            "输入新的分支名称。",
-                            "new-branch-name",
-                            Some(&initial),
-                            "重命名",
-                            false,
-                            move |new_name, _window, cx| {
-                                let old = old.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
-                                        "重命名分支",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
-                                        cx,
-                                        move |runner, root| {
-                                            ops::rename_branch(&runner, &root, &old, &new_name)
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
+                            let base = n_nb.clone();
+                            let entity = e_nb.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "新建分支",
+                                format!("基于 `{base}` 创建新的本地分支："),
+                                "例如：feature/my-change",
+                                None,
+                                "创建",
+                                false,
+                                move |new_name, _window, cx| {
+                                    let base = base.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "新建分支",
+                                            RefreshScope::REFS | RefreshScope::GRAPH,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::create_branch(
+                                                    &runner,
+                                                    &root,
+                                                    &new_name,
+                                                    Some(&base),
+                                                )
                                                 .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                });
-                            },
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
+                            let base = n_nt.clone();
+                            let entity = e_nt.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "新建标签",
+                                format!("在 `{base}` 上创建轻量标签："),
+                                "例如：v1.0.0",
+                                None,
+                                "创建",
+                                false,
+                                move |tag_name, _window, cx| {
+                                    let base = base.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "新建标签",
+                                            RefreshScope::REFS | RefreshScope::GRAPH,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::create_tag(
+                                                    &runner,
+                                                    &root,
+                                                    &tag_name,
+                                                    Some(&base),
+                                                    None,
+                                                )
+                                                .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                            let old = n_rn.clone();
+                            let initial = old.clone();
+                            let entity = e_rn.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                format!("重命名分支：{old}"),
+                                "输入新的分支名称。",
+                                "new-branch-name",
+                                Some(&initial),
+                                "重命名",
+                                false,
+                                move |new_name, _window, cx| {
+                                    let old = old.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "重命名分支",
+                                            RefreshScope::REFS | RefreshScope::GRAPH,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::rename_branch(&runner, &root, &old, &new_name)
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        }),
+                    )
+                    .item(PopupMenuItem::new("Delete…").disabled(is_current).on_click(
+                        move |_, window, cx| {
+                            open_delete_branch_dialog(window, cx, e_del.clone(), n_del.clone());
+                        },
+                    ));
+                let br_plugins = crate::plugin_bridge::mounted_commands(
+                    _cx,
+                    corallum_plugin::PluginMountPoint::BranchMenu,
+                );
+                let hosting_opt = {
+                    let repo = entity.read(_cx).repo.read(_cx);
+                    repo.remotes
+                        .iter()
+                        .find(|r| r.name == "origin")
+                        .or_else(|| repo.remotes.first())
+                        .and_then(|r| {
+                            corallum_core::HostingRemote::parse(&r.fetch_url)
+                                .or_else(|| corallum_core::HostingRemote::parse(&r.push_url))
+                        })
+                };
+                let mut menu =
+                    menu.separator()
+                        .item(
+                            PopupMenuItem::new("Copy Branch Name").on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(n_cp.clone()));
+                            }),
                         );
-                    }),
-                )
-                .item(PopupMenuItem::new("Delete…").disabled(is_current).on_click(
-                    move |_, window, cx| {
-                        open_delete_branch_dialog(window, cx, e_del.clone(), n_del.clone());
-                    },
-                ))
-                .separator()
-                .item(
-                    PopupMenuItem::new("Copy Branch Name").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(n_cp.clone()));
-                    }),
-                )
+                if let Some(hosting) = hosting_opt {
+                    let br_url = hosting.branch_url(&name);
+                    let pr_url = hosting.pr_compare_url(&name);
+                    menu = menu
+                        .item(PopupMenuItem::new("Open Branch in Browser").on_click(
+                            move |_, _, cx| {
+                                cx.open_url(&br_url);
+                            },
+                        ))
+                        .item(PopupMenuItem::new("Create PR / MR in Browser").on_click(
+                            move |_, _, cx| {
+                                cx.open_url(&pr_url);
+                            },
+                        ));
+                }
+                if !br_plugins.is_empty() {
+                    menu = menu.separator();
+                    for cmd in br_plugins {
+                        let pid = cmd.plugin_id.clone();
+                        let cid = cmd.command_id.clone();
+                        let bname = name.clone();
+                        let view = entity.clone();
+                        menu = menu.item(PopupMenuItem::new(cmd.title).on_click(
+                            move |_, window, cx| {
+                                crate::plugin_bridge::invoke_from_repo_view(
+                                    view.clone(),
+                                    pid.clone(),
+                                    cid.clone(),
+                                    Some(bname.clone()),
+                                    None,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ));
+                    }
+                }
+                menu
             })
             .child(
                 div()
@@ -2015,118 +2077,121 @@ impl RepoView {
                 let e_nt = entity.clone();
 
                 let can_act = oid_opt.is_some();
-                menu.item(
-                    PopupMenuItem::new("Jump to Latest Commit")
-                        .disabled(oid_jmp.is_none())
-                        .on_click(move |_, _, cx| {
-                            if let Some(oid) = oid_jmp.clone() {
-                                let rk = key_jmp.clone();
-                                e_jmp.update(cx, |this, cx| {
-                                    this.jump_to_commit_in_graph(oid, Some((rk, false)), cx);
-                                });
-                            }
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new("Jump to Latest Commit")
+                            .disabled(oid_jmp.is_none())
+                            .on_click(move |_, _, cx| {
+                                if let Some(oid) = oid_jmp.clone() {
+                                    let rk = key_jmp.clone();
+                                    e_jmp.update(cx, |this, cx| {
+                                        this.jump_to_commit_in_graph(oid, Some((rk, false)), cx);
+                                    });
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Checkout…").on_click(move |_, window, cx| {
+                            let remote_ref = f_co.clone();
+                            let initial = dl_co.clone();
+                            let entity = e_co.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "检出远端分支",
+                                format!("从 `{remote_ref}` 创建并切换本地跟踪分支："),
+                                "本地分支名",
+                                Some(&initial),
+                                "检出",
+                                false,
+                                move |local_name, _window, cx| {
+                                    let remote_ref = remote_ref.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "检出远端分支",
+                                            RefreshScope::STATUS
+                                                | RefreshScope::REFS
+                                                | RefreshScope::GRAPH
+                                                | RefreshScope::OPERATION_STATE,
+                                            cx,
+                                            move |runner, root| {
+                                                runner
+                                                    .run(CliRequest::write(
+                                                        root,
+                                                        [
+                                                            "checkout",
+                                                            "-b",
+                                                            local_name.as_str(),
+                                                            "--track",
+                                                            remote_ref.as_str(),
+                                                        ],
+                                                    ))
+                                                    .map(|_| ())
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
                         }),
-                )
-                .item(
-                    PopupMenuItem::new("Checkout…").on_click(move |_, window, cx| {
-                        let remote_ref = f_co.clone();
-                        let initial = dl_co.clone();
-                        let entity = e_co.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            "检出远端分支",
-                            format!("从 `{remote_ref}` 创建并切换本地跟踪分支："),
-                            "本地分支名",
-                            Some(&initial),
-                            "检出",
-                            false,
-                            move |local_name, _window, cx| {
-                                let remote_ref = remote_ref.clone();
-                                entity.update(cx, |this, cx| {
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(format!("Merge into '{head_label}'…"))
+                            .disabled(!can_act)
+                            .on_click(move |_, _, cx| {
+                                let target = f_m.clone();
+                                let gd = gd_m.clone();
+                                e_m.update(cx, |this, cx| {
                                     this.run_simple_op_scoped(
-                                        "检出远端分支",
+                                        "合并远端分支",
                                         RefreshScope::STATUS
                                             | RefreshScope::REFS
                                             | RefreshScope::GRAPH
                                             | RefreshScope::OPERATION_STATE,
                                         cx,
                                         move |runner, root| {
-                                            runner
-                                                .run(CliRequest::write(
-                                                    root,
-                                                    [
-                                                        "checkout",
-                                                        "-b",
-                                                        local_name.as_str(),
-                                                        "--track",
-                                                        remote_ref.as_str(),
-                                                    ],
-                                                ))
+                                            advanced_ops::merge(
+                                                &runner,
+                                                &root,
+                                                &gd,
+                                                &target,
+                                                MergeOptions::default(),
+                                            )
+                                            .map(|_| ())
+                                            .map_err(|err| err.to_string())
+                                        },
+                                    );
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!("Rebase '{head_label}' on '{full}'…"))
+                            .disabled(!can_act)
+                            .on_click(move |_, _, cx| {
+                                let target = f_rb.clone();
+                                let gd = gd_rb.clone();
+                                e_rb.update(cx, |this, cx| {
+                                    this.run_simple_op_scoped(
+                                        "变基",
+                                        RefreshScope::STATUS
+                                            | RefreshScope::REFS
+                                            | RefreshScope::GRAPH
+                                            | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::rebase(&runner, &root, &gd, &target)
                                                 .map(|_| ())
                                                 .map_err(|err| err.to_string())
                                         },
                                     );
                                 });
-                            },
-                        );
-                    }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(format!("Merge into '{head_label}'…"))
-                        .disabled(!can_act)
-                        .on_click(move |_, _, cx| {
-                            let target = f_m.clone();
-                            let gd = gd_m.clone();
-                            e_m.update(cx, |this, cx| {
-                                this.run_simple_op_scoped(
-                                    "合并远端分支",
-                                    RefreshScope::STATUS
-                                        | RefreshScope::REFS
-                                        | RefreshScope::GRAPH
-                                        | RefreshScope::OPERATION_STATE,
-                                    cx,
-                                    move |runner, root| {
-                                        advanced_ops::merge(
-                                            &runner,
-                                            &root,
-                                            &gd,
-                                            &target,
-                                            MergeOptions::default(),
-                                        )
-                                        .map(|_| ())
-                                        .map_err(|err| err.to_string())
-                                    },
-                                );
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(format!("Rebase '{head_label}' on '{full}'…"))
-                        .disabled(!can_act)
-                        .on_click(move |_, _, cx| {
-                            let target = f_rb.clone();
-                            let gd = gd_rb.clone();
-                            e_rb.update(cx, |this, cx| {
-                                this.run_simple_op_scoped(
-                                    "变基",
-                                    RefreshScope::STATUS
-                                        | RefreshScope::REFS
-                                        | RefreshScope::GRAPH
-                                        | RefreshScope::OPERATION_STATE,
-                                    cx,
-                                    move |runner, root| {
-                                        advanced_ops::rebase(&runner, &root, &gd, &target)
-                                            .map(|_| ())
-                                            .map_err(|err| err.to_string())
-                                    },
-                                );
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(format!("Interactive Rebase '{head_label}' on '{full}'…"))
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(format!(
+                            "Interactive Rebase '{head_label}' on '{full}'…"
+                        ))
                         .disabled(!can_act)
                         .on_click(move |_, window, cx| {
                             if let Some(oid) = oid_irb.clone() {
@@ -2135,85 +2200,114 @@ impl RepoView {
                                 });
                             }
                         }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
-                        let base = f_nb.clone();
-                        let entity = e_nb.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            "新建分支",
-                            format!("基于 `{base}` 创建新的本地分支："),
-                            "例如：feature/my-change",
-                            None,
-                            "创建",
-                            false,
-                            move |new_name, _window, cx| {
-                                let base = base.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
-                                        "新建分支",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
-                                        cx,
-                                        move |runner, root| {
-                                            ops::create_branch(
-                                                &runner,
-                                                &root,
-                                                &new_name,
-                                                Some(&base),
-                                            )
-                                            .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                });
-                            },
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
+                            let base = f_nb.clone();
+                            let entity = e_nb.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "新建分支",
+                                format!("基于 `{base}` 创建新的本地分支："),
+                                "例如：feature/my-change",
+                                None,
+                                "创建",
+                                false,
+                                move |new_name, _window, cx| {
+                                    let base = base.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "新建分支",
+                                            RefreshScope::REFS | RefreshScope::GRAPH,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::create_branch(
+                                                    &runner,
+                                                    &root,
+                                                    &new_name,
+                                                    Some(&base),
+                                                )
+                                                .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
+                            let base = f_nt.clone();
+                            let entity = e_nt.clone();
+                            dialogs::prompt_input_dialog(
+                                window,
+                                cx,
+                                "新建标签",
+                                format!("在 `{base}` 上创建轻量标签："),
+                                "例如：v1.0.0",
+                                None,
+                                "创建",
+                                false,
+                                move |tag_name, _window, cx| {
+                                    let base = base.clone();
+                                    entity.update(cx, |this, cx| {
+                                        this.run_simple_op_scoped(
+                                            "新建标签",
+                                            RefreshScope::REFS | RefreshScope::GRAPH,
+                                            cx,
+                                            move |runner, root| {
+                                                ops::create_tag(
+                                                    &runner,
+                                                    &root,
+                                                    &tag_name,
+                                                    Some(&base),
+                                                    None,
+                                                )
+                                                .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                    });
+                                },
+                            );
+                        }),
+                    );
+                let br_plugins = crate::plugin_bridge::mounted_commands(
+                    _cx,
+                    corallum_plugin::PluginMountPoint::BranchMenu,
+                );
+                let mut menu =
+                    menu.separator()
+                        .item(
+                            PopupMenuItem::new("Copy Branch Name").on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(f_cp.clone()));
+                            }),
                         );
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
-                        let base = f_nt.clone();
-                        let entity = e_nt.clone();
-                        dialogs::prompt_input_dialog(
-                            window,
-                            cx,
-                            "新建标签",
-                            format!("在 `{base}` 上创建轻量标签："),
-                            "例如：v1.0.0",
-                            None,
-                            "创建",
-                            false,
-                            move |tag_name, _window, cx| {
-                                let base = base.clone();
-                                entity.update(cx, |this, cx| {
-                                    this.run_simple_op_scoped(
-                                        "新建标签",
-                                        RefreshScope::REFS | RefreshScope::GRAPH,
-                                        cx,
-                                        move |runner, root| {
-                                            ops::create_tag(
-                                                &runner,
-                                                &root,
-                                                &tag_name,
-                                                Some(&base),
-                                                None,
-                                            )
-                                            .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                });
+                if !br_plugins.is_empty() {
+                    menu = menu.separator();
+                    for cmd in br_plugins {
+                        let pid = cmd.plugin_id.clone();
+                        let cid = cmd.command_id.clone();
+                        let bname = full.clone();
+                        let view = entity.clone();
+                        menu = menu.item(PopupMenuItem::new(cmd.title).on_click(
+                            move |_, window, cx| {
+                                crate::plugin_bridge::invoke_from_repo_view(
+                                    view.clone(),
+                                    pid.clone(),
+                                    cid.clone(),
+                                    Some(bname.clone()),
+                                    None,
+                                    None,
+                                    window,
+                                    cx,
+                                );
                             },
-                        );
-                    }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("Copy Branch Name").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(f_cp.clone()));
-                    }),
-                )
+                        ));
+                    }
+                }
+                menu
             })
             .child(
                 div()

@@ -1,0 +1,22 @@
+id = "release-notes"
+name = "Release Notes 与周报生成器"
+version = "0.1.0"
+description = "基于最近提交生成 Markdown 变更日志/周报弹窗，演示 show_markdown_dialog 与多挂载点（工具栏、提交/分支/文件右键菜单）及 repo_opened 生命周期事件。"
+runtime = "process"
+entry = "run.cmd"
+permissions = ["read_repo", "notify_ui"]
+events = ["repo_opened"]
+
+[[commands]]
+id = "report"
+title = "生成变更报告 (MD)"
+category = "Plugins"
+when_clause = "repo_open"
+mount = ["toolbar", "commit_menu", "branch_menu"]
+
+[[commands]]
+id = "file_info"
+title = "在报告中查看文件信息"
+category = "Plugins"
+when_clause = "repo_open"
+mount = ["file_menu"]

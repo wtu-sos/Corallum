@@ -121,7 +121,7 @@ impl RepoView {
         let summary = menu.summary.clone();
         let is_merge = menu.is_merge;
 
-        let panel = v_flex()
+        let mut panel = v_flex()
             .id(ElementId::from(format!("commit-ctx-panel:{}", self.id)))
             .w(px(MENU_WIDTH))
             .p_1()
@@ -548,6 +548,72 @@ impl RepoView {
                     this.notice = Some(("已复制提交标题".to_string(), false));
                 })
             }));
+
+        if let Some(hosting) = self
+            .repo
+            .read(cx)
+            .remotes
+            .iter()
+            .find(|r| r.name == "origin")
+            .or_else(|| self.repo.read(cx).remotes.first())
+            .and_then(|r| {
+                corallum_core::HostingRemote::parse(&r.fetch_url)
+                    .or_else(|| corallum_core::HostingRemote::parse(&r.push_url))
+            })
+        {
+            let url = hosting.commit_url(&oid);
+            panel = panel.child(make_item(
+                "open-in-browser",
+                "在浏览器打开此提交",
+                false,
+                cx,
+                Box::new(move |_this, _w, cx| {
+                    cx.open_url(&url);
+                }),
+            ));
+        }
+
+        let commit_plugins = crate::plugin_bridge::mounted_commands(
+            cx,
+            corallum_plugin::PluginMountPoint::CommitMenu,
+        );
+        if !commit_plugins.is_empty() {
+            panel = panel.child(divider());
+            for cmd in commit_plugins {
+                let pid = cmd.plugin_id.clone();
+                let cid = cmd.command_id.clone();
+                let oid_p = oid.clone();
+                let item_id = format!("commit-ctx-plug-{}-{pid}-{cid}", self.id);
+                let title = cmd.title.clone();
+                panel = panel.child(
+                    h_flex()
+                        .id(ElementId::from(item_id))
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .rounded_sm()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(fg)
+                        .hover(move |s| s.bg(muted.opacity(0.85)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_commit_context_menu(cx);
+                            crate::plugin_bridge::invoke_from_repo_view(
+                                cx.entity(),
+                                pid.clone(),
+                                cid.clone(),
+                                None,
+                                Some(oid_p.clone()),
+                                None,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(title),
+                );
+            }
+        }
 
         // `deferred` + `anchored` places the floating menu directly in window
         // coordinates (so header height and sidebar width never offset it).

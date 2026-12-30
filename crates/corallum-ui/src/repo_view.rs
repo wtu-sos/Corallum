@@ -74,7 +74,7 @@ pub enum CenterMode {
 }
 
 /// Right-hand inspector tab mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectorMode {
     /// Clean read-only commit details (metadata, full message, changed file summary).
     Details,
@@ -86,6 +86,11 @@ pub enum InspectorMode {
     Blame,
     /// `gix`-backed commit File Tree browser.
     Tree,
+    /// Dynamic tab contributed by an active plugin (`PluginMountPoint::InspectorTab`).
+    PluginTab {
+        plugin_id: String,
+        command_id: String,
+    },
 }
 
 /// What file diff is currently shown in the inspector's diff viewer.
@@ -239,6 +244,10 @@ pub struct RepoView {
     pub reflog_entries: Vec<ReflogEntry>,
     /// Live search filter input for Reflog entries.
     pub reflog_filter_input: Entity<InputState>,
+    /// Hide noisy no-op `reset: moving to HEAD` entries in Reflog view (default on).
+    pub reflog_hide_noop_reset: bool,
+    /// Currently clicked Reflog selector (e.g. `HEAD@{3}`) for precise row highlight.
+    pub reflog_selected_selector: Option<String>,
     pub reflog_loading: bool,
     /// Commit graph filter controls and results.
     pub filter_open: bool,
@@ -298,6 +307,12 @@ pub struct RepoView {
     pub hook_cancel_token: Option<corallum_core::cli::CancellationToken>,
     /// Open state of the Fork-style commit graph right-click context menu.
     pub commit_menu: Option<commit_context_menu::CommitContextMenuState>,
+    /// Multi-selected working-tree file paths for batch stage/unstage/discard.
+    pub selected_change_paths: BTreeSet<String>,
+    /// Cached inline output rendered inside an active plugin Inspector tab.
+    pub plugin_tab_cache: BTreeMap<(String, String), String>,
+    /// Whether a plugin Inspector tab command is currently running.
+    pub plugin_tab_loading: bool,
     _repo_sub: Subscription,
 }
 
@@ -378,6 +393,8 @@ impl RepoView {
             last_line_anchor: None,
             reflog_entries: Vec::new(),
             reflog_filter_input,
+            reflog_hide_noop_reset: true,
+            reflog_selected_selector: None,
             reflog_loading: false,
             filter_open: false,
             repo_tools_open: false,
@@ -420,6 +437,9 @@ impl RepoView {
             stats_loading: false,
             hook_cancel_token: None,
             commit_menu: None,
+            selected_change_paths: BTreeSet::new(),
+            plugin_tab_cache: BTreeMap::new(),
+            plugin_tab_loading: false,
             _repo_sub: repo_sub,
         };
         view.sync_with_repo(cx);
@@ -439,6 +459,23 @@ impl RepoView {
 
     /// Execute the commit graph search filter asynchronously, cancelling any
     /// stale prior query via generation sequence number.
+    /// Focus the most relevant search input for the active view (`Ctrl+F`).
+    pub fn focus_active_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inspector_mode == InspectorMode::Tree {
+            self.tree_filter_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else if self.center_mode == CenterMode::Reflog {
+            self.reflog_filter_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.center_mode = CenterMode::Graph;
+            self.filter_open = true;
+            self.filter_grep_input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn apply_graph_filter(&mut self, cx: &mut Context<Self>) {
         let filter = CommitSearchFilter {
             grep: self.filter_grep_input.read(cx).value().to_string(),
@@ -456,6 +493,45 @@ impl RepoView {
             self.filter_loading = false;
             self.filter_seq = self.filter_seq.wrapping_add(1);
             cx.notify();
+            return;
+        }
+        // Direct SHA jump: when only a 7..=40 hex string is entered, resolve and
+        // scroll directly to that commit in the graph.
+        let grep_trim = filter.grep.trim();
+        let is_hex_sha = filter.author.trim().is_empty()
+            && filter.path.trim().is_empty()
+            && (7..=40).contains(&grep_trim.len())
+            && grep_trim.bytes().all(|b| b.is_ascii_hexdigit());
+        if is_hex_sha {
+            let sha_query = grep_trim.to_string();
+            let sha_query_bg = sha_query.clone();
+            let runner = AppState::runner(cx);
+            let root = self.repo.read(cx).root.clone();
+            cx.spawn(async move |this, cx| {
+                let resolved = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let rev = format!("{sha_query_bg}^{{commit}}");
+                        runner
+                            .run(corallum_core::cli::CliRequest::read(
+                                root,
+                                ["rev-parse", "--verify", "--quiet", &rev],
+                            ))
+                            .ok()
+                            .map(|out| out.stdout.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(full_oid) = resolved {
+                        this.jump_to_commit_in_graph(full_oid, None, cx);
+                    } else {
+                        this.notice = Some((format!("未找到匹配 SHA 的提交：{sha_query}"), false));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             return;
         }
         self.filter_seq = self.filter_seq.wrapping_add(1);
@@ -708,13 +784,16 @@ impl RepoView {
                     let first_parent = detail.parent_ids.first().map(String::as_str);
                     let mut s_files =
                         corallum_core::perf_log::PerfSpan::start("commit", "commit_changed_files");
-                    let changes = diff::commit_changed_files_with_parent(
-                        &runner,
-                        &root,
-                        &oid_bg,
-                        Some(first_parent),
-                    )
-                    .map_err(|err| format!("读取提交文件列表失败：{err}"))?;
+                    let changes = match diff::commit_changed_files_gix(&gix, &oid_bg) {
+                        Ok(fast) => fast,
+                        Err(_) => diff::commit_changed_files_with_parent(
+                            &runner,
+                            &root,
+                            &oid_bg,
+                            Some(first_parent),
+                        )
+                        .map_err(|err| format!("读取提交文件列表失败：{err}"))?,
+                    };
                     s_files.set_detail(format!("files={}", changes.len()));
                     drop(s_files);
                     let signature = if gix.has_gpg_signature(&oid_bg).unwrap_or(true) {
@@ -821,6 +900,17 @@ impl RepoView {
                 .map(|d| d.parent_ids.first().cloned()),
             _ => None,
         };
+        let known_change: Option<(FileDiffStatus, Option<String>)> = match &selection {
+            DiffSelection::Commit { commit_id, path }
+                if self.selected_commit.as_deref() == Some(commit_id.as_str()) =>
+            {
+                self.commit_changes
+                    .iter()
+                    .find(|c| &c.path == path)
+                    .map(|c| (c.status, c.old_path.clone()))
+            }
+            _ => None,
+        };
         let options = if force_full {
             DiffOptions::force_full()
         } else {
@@ -843,8 +933,17 @@ impl RepoView {
                                 path
                             ));
                             let parent_ref = known_parent.as_ref().map(|opt| opt.as_deref());
-                            diff::commit_file_diff_with_parent(
-                                &runner, &root, &commit_id, &path, parent_ref, &options,
+                            let change_hint = known_change
+                                .as_ref()
+                                .map(|(status, old)| (*status, old.as_deref()));
+                            diff::commit_file_diff_with_hints(
+                                &runner,
+                                &root,
+                                &commit_id,
+                                &path,
+                                parent_ref,
+                                change_hint,
+                                &options,
                             )
                         }
                         DiffSelection::Staged(path) => {
@@ -1116,9 +1215,39 @@ impl RepoView {
             .child(fetch_btn)
             .child(pull_btn)
             .child(push_btn)
-            .child(widgets::toolbar_divider(border))
+            .child(widgets::toolbar_divider(border));
+        let toolbar_plugins =
+            crate::plugin_bridge::mounted_commands(cx, corallum_plugin::PluginMountPoint::Toolbar);
+        let bar = bar
             .child(reveal_btn)
             .child(terminal_btn)
+            .when(!toolbar_plugins.is_empty(), |row| {
+                let mut r = row.child(widgets::toolbar_divider(border));
+                for cmd in toolbar_plugins {
+                    let pid = cmd.plugin_id.clone();
+                    let cid = cmd.command_id.clone();
+                    let view = cx.entity();
+                    r = r.child(
+                        Button::new(format!("tb-plug:{}:{}:{pid}:{cid}", self.id, cmd.title))
+                            .ghost()
+                            .compact()
+                            .label(cmd.title.clone())
+                            .on_click(move |_, window, cx| {
+                                crate::plugin_bridge::invoke_from_repo_view(
+                                    view.clone(),
+                                    pid.clone(),
+                                    cid.clone(),
+                                    None,
+                                    None,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    );
+                }
+                r
+            })
             .child(
                 div()
                     .border_b_2()
@@ -1908,8 +2037,46 @@ impl RepoView {
                 this.busy_label = None;
                 this.progress = None;
                 match result {
-                    Ok(()) => this.notice = Some((format!("{label_owned} 成功"), false)),
-                    Err(err) => this.notice = Some((format!("{label_owned} 失败：{err}"), true)),
+                    Ok(()) => {
+                        this.notice = Some((format!("{label_owned} 成功"), false));
+                        if label_owned.contains("切换") || label_owned.contains("检出") {
+                            let (rp, br) = {
+                                let r = this.repo.read(cx);
+                                (
+                                    r.root.display().to_string(),
+                                    r.status.branch.branch.clone().unwrap_or_default(),
+                                )
+                            };
+                            crate::plugin_bridge::dispatch_event(
+                                corallum_plugin::PluginEventKind::BranchCheckedOut,
+                                rp,
+                                br,
+                                String::new(),
+                                String::new(),
+                                Some(cx.entity()),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.notice = Some((format!("{label_owned} 失败：{err}"), true));
+                        let (rp, br) = {
+                            let r = this.repo.read(cx);
+                            (
+                                r.root.display().to_string(),
+                                r.status.branch.branch.clone().unwrap_or_default(),
+                            )
+                        };
+                        crate::plugin_bridge::dispatch_event(
+                            corallum_plugin::PluginEventKind::OperationFailed,
+                            rp,
+                            br,
+                            String::new(),
+                            String::new(),
+                            Some(cx.entity()),
+                            cx,
+                        );
+                    }
                 }
                 this.repo.update(cx, |repo, cx| repo.refresh(scope, cx));
                 cx.notify();

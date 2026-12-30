@@ -862,6 +862,112 @@ pub fn untracked_file_diff(
     })
 }
 
+/// Fast in-process commit changed-file listing powered directly by `gix` tree
+/// diff (zero `git.exe` subprocesses).
+///
+/// Leaves `additions` / `deletions` at `0` so callers can render the file list
+/// immediately (~5–15ms even on large repos) without spawning `git diff --numstat`.
+pub fn commit_changed_files_gix(
+    gix_repo: &GixRepo,
+    commit_id: &str,
+) -> Result<Vec<CommitFileChange>, crate::gix_repo::RepoError> {
+    use crate::gix_repo::RepoError;
+    use gix::object::tree::diff::{Action, Change};
+
+    let repo = gix_repo.inner().to_thread_local();
+    let oid = gix::ObjectId::from_hex(commit_id.trim().as_bytes())
+        .map_err(|_| RepoError::InvalidOid(commit_id.to_string()))?;
+    let commit = repo.find_commit(oid)?;
+    let commit_tree = commit.tree()?;
+    let parent_tree = match commit.parent_ids().next() {
+        Some(parent_id) => repo.find_commit(parent_id)?.tree()?,
+        None => repo.empty_tree(),
+    };
+
+    let mut changes = Vec::new();
+    let mut diff_platform = parent_tree
+        .changes()
+        .map_err(|err| RepoError::Gix(err.to_string()))?;
+    diff_platform
+        .for_each_to_obtain_tree(&commit_tree, |change| {
+            match change {
+                Change::Addition {
+                    location,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    changes.push(CommitFileChange {
+                        status: FileDiffStatus::Added,
+                        path: location.to_string(),
+                        old_path: None,
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: false,
+                    });
+                }
+                Change::Deletion {
+                    location,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    changes.push(CommitFileChange {
+                        status: FileDiffStatus::Deleted,
+                        path: location.to_string(),
+                        old_path: None,
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: false,
+                    });
+                }
+                Change::Modification {
+                    location,
+                    previous_entry_mode,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    let status = if previous_entry_mode.kind() != entry_mode.kind() {
+                        FileDiffStatus::TypeChanged
+                    } else {
+                        FileDiffStatus::Modified
+                    };
+                    changes.push(CommitFileChange {
+                        status,
+                        path: location.to_string(),
+                        old_path: None,
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: false,
+                    });
+                }
+                Change::Rewrite {
+                    source_location,
+                    location,
+                    entry_mode,
+                    copy,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    changes.push(CommitFileChange {
+                        status: if copy {
+                            FileDiffStatus::Copied
+                        } else {
+                            FileDiffStatus::Renamed
+                        },
+                        path: location.to_string(),
+                        old_path: Some(source_location.to_string()),
+                        additions: 0,
+                        deletions: 0,
+                        is_binary: false,
+                    });
+                }
+                _ => {}
+            }
+            Ok(Action::Continue(()))
+        })
+        .map_err(|err| RepoError::Gix(err.to_string()))?;
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(changes)
+}
+
 /// Retrieve the changed file list (with numstat additions/deletions) for a
 /// commit versus its first parent (or the empty tree for a root commit).
 pub fn commit_changed_files(
@@ -973,6 +1079,24 @@ pub fn commit_file_diff_with_parent(
     parent_oid: Option<Option<&str>>,
     options: &DiffOptions,
 ) -> Result<FileDiff, DiffError> {
+    commit_file_diff_with_hints(
+        runner, repo_path, commit_id, path, parent_oid, None, options,
+    )
+}
+
+/// Same as [`commit_file_diff_with_parent`], also accepting an already-fetched
+/// [`CommitFileChange`] hint `(status, old_path)` so callers never re-run the
+/// expensive full-commit `git diff --raw --numstat -M` just to check whether an
+/// added/deleted file was a rename or copy.
+pub fn commit_file_diff_with_hints(
+    runner: &CliRunner,
+    repo_path: &Path,
+    commit_id: &str,
+    path: &str,
+    parent_oid: Option<Option<&str>>,
+    known_change: Option<(FileDiffStatus, Option<&str>)>,
+    options: &DiffOptions,
+) -> Result<FileDiff, DiffError> {
     let owned_parent: Option<String>;
     let parent: Option<&str> = match parent_oid {
         Some(known) => known,
@@ -1009,8 +1133,30 @@ pub fn commit_file_diff_with_parent(
         Ok(output.stdout)
     };
 
+    // Fast path: if caller already knows this file is a Rename/Copy with `old_path`,
+    // fetch both pathspecs in a single git invocation (zero extra diff --raw call).
+    if let Some((status, Some(old_path))) = known_change
+        && matches!(status, FileDiffStatus::Renamed | FileDiffStatus::Copied)
+        && old_path != path
+        && let Ok(combined_output) = run_with_pathspec(&[old_path, path])
+    {
+        let files = parse_unified_patch(&combined_output, options);
+        if let Some(file) = files
+            .into_iter()
+            .find(|file| file.new_path.as_deref() == Some(Path::new(path)))
+        {
+            return Ok(file);
+        }
+    }
+
     let output = run_with_pathspec(&[path])?;
     let diff = single_file_diff(&output, path, options);
+
+    // If caller already supplied `known_change` and it is NOT a Rename/Copy,
+    // skip the redundant full-commit `git diff --raw --numstat -M` scan completely.
+    if known_change.is_some() {
+        return Ok(diff);
+    }
 
     if matches!(diff.status, FileDiffStatus::Added | FileDiffStatus::Deleted)
         && let Ok(changes) =

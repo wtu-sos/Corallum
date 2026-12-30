@@ -290,6 +290,10 @@ pub enum PluginEffect {
     OpenUrl {
         url: String,
     },
+    ShowMarkdownDialog {
+        title: String,
+        markdown: String,
+    },
     ApplyTheme {
         style: Box<PluginThemeStyle>,
     },

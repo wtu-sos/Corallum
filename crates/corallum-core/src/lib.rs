@@ -26,6 +26,7 @@ pub mod patch;
 pub mod patch_io;
 pub mod perf_log;
 pub mod rebase_todo;
+pub mod remote_url;
 pub mod search;
 pub mod stats;
 pub mod status;
@@ -93,6 +94,7 @@ pub use patch_io::{
 pub use rebase_todo::{
     RebaseAction, RebaseTodo, RebaseTodoItem, build_editor_command, start_interactive_rebase,
 };
+pub use remote_url::{HostingKind, HostingRemote};
 pub use search::{CommitSearchFilter, SearchPage, search_commits};
 pub use stats::{ContributorStat, DEFAULT_STATS_MAX_COMMITS, RepoStats, compute_repo_stats};
 pub use status::{BranchStatus, StatusEntry, WorkingTreeStatus};

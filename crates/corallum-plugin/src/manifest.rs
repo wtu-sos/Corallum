@@ -62,12 +62,30 @@ pub enum PluginEventKind {
     OperationFailed,
 }
 
+/// UI extension mount points where a plugin command can be surfaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginMountPoint {
+    /// Always available inside `Ctrl+P` Command Palette.
+    CommandPalette,
+    /// Shown as a compact button in the repository toolbar.
+    Toolbar,
+    /// Shown in the commit graph right-click context menu.
+    CommitMenu,
+    /// Shown in the sidebar branch right-click context menu.
+    BranchMenu,
+    /// Shown in the working-tree changed file right-click context menu.
+    FileMenu,
+    /// Shown as a custom tab inside the right-hand Inspector pane.
+    InspectorTab,
+}
+
 /// One command contributed by a plugin to the Command Palette and menus.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommandDescriptor {
     /// Command identifier (scoped under plugin id in `CommandRegistry`).
     pub id: String,
-    /// Display title shown in the Command Palette.
+    /// Display title shown in the Command Palette and menus.
     pub title: String,
     /// Optional category hint.
     #[serde(default)]
@@ -75,6 +93,9 @@ pub struct PluginCommandDescriptor {
     /// Optional context condition (`"always"`, `"repo_open"`, etc.).
     #[serde(default)]
     pub when_clause: String,
+    /// Optional UI mount points (`toolbar`, `commit_menu`, `branch_menu`, `file_menu`).
+    #[serde(default)]
+    pub mount: Vec<PluginMountPoint>,
 }
 
 /// Parsed `plugin.toml` manifest.

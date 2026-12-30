@@ -52,7 +52,7 @@ impl RepoView {
                     muted_fg,
                 )
                 .on_click(cx.listener(move |this, _, _window, cx| {
-                    this.inspector_mode = mode;
+                    this.inspector_mode = mode.clone();
                     if mode == InspectorMode::Tree
                         && let Some(oid) = this.selected_commit.clone()
                     {
@@ -107,8 +107,12 @@ impl RepoView {
             crate::i18n::t(lang, "inspector.tree"),
             cx,
         );
+        let plugin_tabs = crate::plugin_bridge::mounted_commands(
+            cx,
+            corallum_plugin::PluginMountPoint::InspectorTab,
+        );
 
-        let header = h_flex()
+        let mut header = h_flex()
             .w_full()
             .px_2()
             .gap_1()
@@ -119,20 +123,43 @@ impl RepoView {
             .child(changes_btn)
             .child(history_btn)
             .child(blame_btn)
-            .child(tree_btn)
-            .child(div().flex_1())
-            .when(!title.is_empty(), |row| {
-                row.child(
-                    div()
-                        .pr_1()
-                        .font_family(mono)
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(title),
-                )
-            });
+            .child(tree_btn);
+        for cmd in plugin_tabs.into_iter().take(4) {
+            let pid = cmd.plugin_id.clone();
+            let cid = cmd.command_id.clone();
+            let active = matches!(
+                &self.inspector_mode,
+                InspectorMode::PluginTab {
+                    plugin_id,
+                    command_id
+                } if plugin_id == &pid && command_id == &cid
+            );
+            let tab_id = format!("insp-plug-{}-{pid}-{cid}", self.id);
+            header = header.child(
+                widgets::underline_tab(tab_id, cmd.title, active, primary, fg, muted_fg).on_click(
+                    cx.listener(move |this, _, _window, cx| {
+                        this.inspector_mode = InspectorMode::PluginTab {
+                            plugin_id: pid.clone(),
+                            command_id: cid.clone(),
+                        };
+                        this.load_plugin_inspector_tab(pid.clone(), cid.clone(), cx);
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        header = header.child(div().flex_1()).when(!title.is_empty(), |row| {
+            row.child(
+                div()
+                    .pr_1()
+                    .font_family(mono)
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(title),
+            )
+        });
 
-        let body: AnyElement = match self.inspector_mode {
+        let body: AnyElement = match self.inspector_mode.clone() {
             InspectorMode::Details => div()
                 .id(ElementId::from(format!("inspector-meta:{}", self.id)))
                 .size_full()
@@ -162,6 +189,10 @@ impl RepoView {
             InspectorMode::FileHistory => self.render_file_history_tab(cx),
             InspectorMode::Blame => self.render_blame_tab(cx),
             InspectorMode::Tree => self.render_tree_tab(cx),
+            InspectorMode::PluginTab {
+                plugin_id,
+                command_id,
+            } => self.render_plugin_inspector_tab(plugin_id, command_id, cx),
         };
 
         v_flex()
@@ -173,6 +204,150 @@ impl RepoView {
             .bg(cx.theme().background)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn load_plugin_inspector_tab(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = AppState::plugin_host(cx)
+            .try_lock()
+            .ok()
+            .and_then(|host| host.prepare_command(&plugin_id, &command_id).ok());
+        let Some(prepared) = prepared else {
+            self.plugin_tab_cache.insert(
+                (plugin_id, command_id),
+                "插件命令不可用或已被禁用。".to_string(),
+            );
+            return;
+        };
+        let plugin_host = AppState::plugin_host(cx);
+        let platform = AppState::platform(cx);
+        let repo = self.repo.read(cx);
+        let ctx = corallum_plugin::PluginContext {
+            repo_path: repo.root.display().to_string(),
+            branch: repo.status.branch.branch.clone().unwrap_or_default(),
+            selected_commit: self.selected_commit.clone().unwrap_or_default(),
+            selected_file: self
+                .diff_selection
+                .as_ref()
+                .map(|s| s.path().to_string())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        self.plugin_tab_loading = true;
+        let key = (plugin_id.clone(), command_id.clone());
+        cx.spawn(async move |this, cx| {
+            let output = cx
+                .background_executor()
+                .spawn(async move {
+                    match prepared.execute(&*platform, &ctx) {
+                        Ok(res) => Ok(res.notify.unwrap_or_else(|| {
+                            res.effects
+                                .into_iter()
+                                .find_map(|eff| match eff {
+                                    corallum_plugin::PluginEffect::ShowMarkdownDialog {
+                                        markdown,
+                                        ..
+                                    } => Some(markdown),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| {
+                                    if res.logs.is_empty() {
+                                        "(插件执行完成，无输出)".to_string()
+                                    } else {
+                                        res.logs.join("\n")
+                                    }
+                                })
+                        })),
+                        Err(err) => {
+                            if let Ok(mut host) = plugin_host.lock() {
+                                host.mark_faulted(&plugin_id, err.to_string());
+                            }
+                            Err(err.to_string())
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.plugin_tab_loading = false;
+                let text = match output {
+                    Ok(body) => body,
+                    Err(err) => format!("插件执行失败：{err}"),
+                };
+                this.plugin_tab_cache.insert(key, text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_plugin_inspector_tab(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted_fg = theme.muted_foreground;
+        let fg = theme.foreground;
+        let mono = theme.mono_font_family.clone();
+        let text = self
+            .plugin_tab_cache
+            .get(&(plugin_id.clone(), command_id.clone()))
+            .cloned();
+        let pid_r = plugin_id.clone();
+        let cid_r = command_id.clone();
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(widgets::section_title(
+                        format!("{plugin_id} / {command_id}"),
+                        muted_fg,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new(format!("insp-plug-refresh:{}", self.id))
+                            .ghost()
+                            .compact()
+                            .icon(widgets::btn_icon("icons/refresh-cw.svg"))
+                            .label("重新运行")
+                            .tooltip("重新执行该插件命令并刷新标签内容")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.load_plugin_inspector_tab(pid_r.clone(), cid_r.clone(), cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!("insp-plug-scroll:{}", self.id)))
+                    .child(if self.plugin_tab_loading {
+                        widgets::empty_hint("正在执行插件命令…", muted_fg)
+                    } else if let Some(body) = text {
+                        widgets::mono_lines(&body, 500, &mono, fg)
+                    } else {
+                        widgets::empty_hint("点击“重新运行”执行该插件。", muted_fg)
+                    }),
+            )
             .into_any_element()
     }
 

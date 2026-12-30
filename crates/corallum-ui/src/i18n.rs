@@ -250,4 +250,57 @@ mod tests {
         assert_eq!(t(AppLanguage::ZhCn, "common.cancel"), "取消");
         assert_eq!(t(AppLanguage::EnUs, "common.cancel"), "Cancel");
     }
+
+    #[test]
+    fn core_i18n_keys_resolve_in_both_languages() {
+        let keys = [
+            "header.manager",
+            "header.repositories",
+            "header.dashboard",
+            "header.cross_search",
+            "header.settings",
+            "header.new_window",
+            "header.theme_light",
+            "header.theme_dark",
+            "tab.graph",
+            "tab.changes",
+            "tab.reflog",
+            "tab.stats",
+            "inspector.commit",
+            "inspector.changes",
+            "inspector.history",
+            "inspector.blame",
+            "inspector.tree",
+            "common.close",
+            "common.cancel",
+            "common.ok",
+            "common.save",
+            "common.create",
+            "common.delete",
+            "op.continue",
+            "op.skip",
+            "op.abort",
+            "conflict.external_merge",
+            "conflict.ours",
+            "conflict.theirs",
+            "conflict.resolved",
+            "log.title",
+            "log.errors_only",
+            "log.show_all",
+            "log.clear",
+            "log.copy",
+        ];
+        for key in keys {
+            assert_ne!(
+                t(AppLanguage::ZhCn, key),
+                key,
+                "missing zh-CN translation for {key}"
+            );
+            assert_ne!(
+                t(AppLanguage::EnUs, key),
+                key,
+                "missing en-US translation for {key}"
+            );
+        }
+    }
 }

@@ -17,8 +17,8 @@ pub use host::{
     PluginHost, PluginStatus, PreparedCommand, RegisteredPluginCommand,
 };
 pub use manifest::{
-    ManifestError, PluginCommandDescriptor, PluginEventKind, PluginManifest, PluginPermission,
-    PluginRuntimeKind,
+    ManifestError, PluginCommandDescriptor, PluginEventKind, PluginManifest, PluginMountPoint,
+    PluginPermission, PluginRuntimeKind,
 };
 pub use process_runtime::{DEFAULT_PLUGIN_TIMEOUT, call_process_plugin};
 pub use ui::{

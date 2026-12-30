@@ -1,0 +1,15 @@
+id = "large-file-audit"
+name = "大文件与 LFS 审计"
+version = "0.1.0"
+description = "扫描当前 HEAD 中超过 5 MiB 的 Blob 并对照 .gitattributes 中的 LFS 追踪规则，输出 Markdown 审计报告。"
+runtime = "process"
+entry = "run.cmd"
+permissions = ["read_repo", "notify_ui"]
+events = []
+
+[[commands]]
+id = "audit"
+title = "大文件 / LFS 审计"
+category = "Plugins"
+when_clause = "repo_open"
+mount = ["toolbar", "inspector_tab"]

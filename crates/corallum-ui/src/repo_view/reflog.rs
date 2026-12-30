@@ -17,6 +17,38 @@ use crate::app_state::AppState;
 use crate::dialogs;
 use crate::widgets;
 
+fn is_noop_reset_head(message: &str) -> bool {
+    message.trim().eq_ignore_ascii_case("reset: moving to head")
+}
+
+/// Classify a Reflog message into a compact uppercase tag and accent color.
+fn classify_reflog_op(
+    message: &str,
+    primary: Hsla,
+    success: Hsla,
+    warning: Hsla,
+    muted_fg: Hsla,
+) -> (&'static str, Hsla) {
+    let lower = message.trim().to_ascii_lowercase();
+    if lower.starts_with("commit") {
+        ("COMMIT", success)
+    } else if lower.starts_with("checkout:") {
+        ("CHECKOUT", hsla(0.60, 0.72, 0.44, 1.0))
+    } else if lower.starts_with("rebase") {
+        ("REBASE", warning)
+    } else if lower.starts_with("reset:") {
+        ("RESET", primary)
+    } else if lower.starts_with("merge") {
+        ("MERGE", warning)
+    } else if lower.starts_with("cherry-pick") {
+        ("PICK", warning)
+    } else if lower.starts_with("pull") {
+        ("PULL", hsla(0.50, 0.65, 0.34, 1.0))
+    } else {
+        ("REF", muted_fg)
+    }
+}
+
 impl RepoView {
     /// Load HEAD reflog entries on a background thread.
     pub fn load_reflog(&mut self, cx: &mut Context<Self>) {
@@ -49,8 +81,11 @@ impl RepoView {
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
         let primary = theme.primary;
+        let success = theme.success;
+        let warning = theme.warning;
         let mono = theme.mono_font_family.clone();
 
+        let hide_noop = self.reflog_hide_noop_reset;
         let query = self
             .reflog_filter_input
             .read(cx)
@@ -58,9 +93,15 @@ impl RepoView {
             .trim()
             .to_lowercase();
         let total_len = self.reflog_entries.len();
+        let hidden_noop_count = self
+            .reflog_entries
+            .iter()
+            .filter(|e| is_noop_reset_head(&e.message))
+            .count();
         let filtered: Vec<_> = self
             .reflog_entries
             .iter()
+            .filter(|entry| !(hide_noop && is_noop_reset_head(&entry.message)))
             .filter(|entry| {
                 query.is_empty()
                     || entry.short_oid.to_lowercase().contains(&query)
@@ -71,8 +112,13 @@ impl RepoView {
             .cloned()
             .collect();
 
-        let count_label = if query.is_empty() {
+        let count_label = if query.is_empty() && !(hide_noop && hidden_noop_count > 0) {
             format!("HEAD Reflog ({total_len})")
+        } else if hide_noop && hidden_noop_count > 0 && query.is_empty() {
+            format!(
+                "HEAD Reflog ({}/{total_len} · 已过滤 {hidden_noop_count} 条 reset HEAD)",
+                filtered.len()
+            )
         } else {
             format!("HEAD Reflog ({}/{total_len})", filtered.len())
         };
@@ -93,9 +139,24 @@ impl RepoView {
                     .child(widgets::section_title(count_label, muted_fg))
                     .child(div().flex_1())
                     .child(
+                        if hide_noop {
+                            Button::new(format!("reflog-hide-noop:{}", self.id)).primary()
+                        } else {
+                            Button::new(format!("reflog-hide-noop:{}", self.id)).outline()
+                        }
+                        .compact()
+                        .label("隐藏 reset HEAD")
+                        .tooltip("隐藏无变化的 reset: moving to HEAD 噪声记录")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.reflog_hide_noop_reset = !this.reflog_hide_noop_reset;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
                         Button::new(format!("reflog-refresh:{}", self.id))
                             .outline()
                             .compact()
+                            .icon(widgets::btn_icon("icons/refresh-cw.svg"))
                             .label("刷新 Reflog")
                             .tooltip("重新读取 HEAD 的 Reflog 引用日志记录")
                             .on_click(cx.listener(|this, _, _window, cx| {
@@ -121,6 +182,7 @@ impl RepoView {
                                 .ghost()
                                 .compact()
                                 .label("清空")
+                                .tooltip("清空 Reflog 搜索过滤词")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.reflog_filter_input.update(cx, |state, cx| {
                                         state.set_value("", window, cx);
@@ -131,7 +193,7 @@ impl RepoView {
                     }),
             );
 
-        let mut list = v_flex().w_full().gap_1().p_3();
+        let mut list = v_flex().w_full().gap_0().px_3().py_2();
         if self.reflog_loading {
             list = list.child(widgets::empty_hint("正在读取 Reflog…", muted_fg));
         } else if self.reflog_entries.is_empty() {
@@ -139,10 +201,24 @@ impl RepoView {
         } else if filtered.is_empty() {
             list = list.child(widgets::empty_hint("没有匹配的 Reflog 记录。", muted_fg));
         } else {
+            let visible_count = filtered.len();
+            let oids: Vec<String> = filtered.iter().map(|e| e.oid.clone()).collect();
             for (idx, entry) in filtered.into_iter().enumerate() {
-                let is_selected = self.selected_commit.as_deref() == Some(entry.oid.as_str());
+                let is_exact_selected =
+                    self.reflog_selected_selector.as_deref() == Some(entry.selector.as_str());
+                let is_same_sha = !is_exact_selected
+                    && self.selected_commit.as_deref() == Some(entry.oid.as_str());
+                let prev_same_sha = idx > 0 && oids[idx - 1] == entry.oid;
+                let next_same_sha = idx + 1 < visible_count && oids[idx + 1] == entry.oid;
+                let is_first = idx == 0;
+                let is_last = idx + 1 == visible_count;
+
+                let (op_tag, op_color) =
+                    classify_reflog_op(&entry.message, primary, success, warning, muted_fg);
                 let oid_sel = entry.oid.clone();
+                let sel_click = entry.selector.clone();
                 let oid_ctx = entry.oid.clone();
+                let sel_for_ctx = entry.selector.clone();
                 let short_ctx = entry.short_oid.clone();
                 let sel_ctx = entry.selector.clone();
                 let msg_ctx = entry.message.clone();
@@ -150,34 +226,106 @@ impl RepoView {
                 let message = entry.message.clone();
                 let entity = cx.entity();
 
+                // Vertical chronological connector rail (top half + node + bottom half).
+                let top_line_color = if is_first {
+                    Hsla::transparent_black()
+                } else if prev_same_sha {
+                    primary.opacity(0.65)
+                } else {
+                    border
+                };
+                let bottom_line_color = if is_last {
+                    Hsla::transparent_black()
+                } else if next_same_sha {
+                    primary.opacity(0.65)
+                } else {
+                    border
+                };
+                let rail = div()
+                    .relative()
+                    .w(px(18.))
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.))
+                            .top_0()
+                            .h(px(15.))
+                            .w(px(if prev_same_sha { 2. } else { 1. }))
+                            .bg(top_line_color),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(8.))
+                            .top(px(15.))
+                            .bottom_0()
+                            .w(px(if next_same_sha { 2. } else { 1. }))
+                            .bg(bottom_line_color),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(5.))
+                            .top(px(11.))
+                            .size(px(8.))
+                            .rounded_none()
+                            .border_1()
+                            .border_color(op_color)
+                            .bg(if is_exact_selected || op_tag == "COMMIT" {
+                                op_color
+                            } else {
+                                theme.background
+                            }),
+                    );
+
                 let row = h_flex()
                     .id(ElementId::from(format!("reflog-row:{}:{idx}", self.id)))
+                    .relative()
                     .w_full()
+                    .h(px(30.))
                     .px_2()
-                    .py_1()
                     .gap_2()
-                    .rounded_md()
-                    .bg(if is_selected {
-                        primary.opacity(0.14)
+                    .rounded_none()
+                    .border_b_1()
+                    .border_color(border.opacity(0.45))
+                    .bg(if is_exact_selected {
+                        primary.opacity(0.11)
+                    } else if is_same_sha {
+                        muted.opacity(0.55)
                     } else {
-                        muted.opacity(0.22)
+                        Hsla::transparent_black()
                     })
                     .items_center()
                     .cursor_pointer()
                     .hover(|s| {
-                        if is_selected {
-                            s.bg(primary.opacity(0.18))
+                        if is_exact_selected {
+                            s.bg(primary.opacity(0.15))
                         } else {
-                            s.bg(muted.opacity(0.45))
+                            s.bg(muted.opacity(0.55))
                         }
                     })
+                    .when(is_exact_selected, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(primary),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.reflog_selected_selector = Some(sel_click.clone());
                         this.inspector_mode = InspectorMode::Details;
                         this.select_commit(oid_sel.clone(), cx);
                         cx.notify();
                     }))
                     .context_menu(move |menu, _window, _cx| {
                         let o_view = oid_ctx.clone();
+                        let sel_view = sel_for_ctx.clone();
                         let o_br = oid_ctx.clone();
                         let o_co = oid_ctx.clone();
                         let o_cp = oid_ctx.clone();
@@ -200,7 +348,9 @@ impl RepoView {
 
                         menu.item(PopupMenuItem::new("查看提交详情").on_click(move |_, _, cx| {
                             let oid = o_view.clone();
+                            let sel = sel_view.clone();
                             e_view.update(cx, |this, cx| {
+                                this.reflog_selected_selector = Some(sel);
                                 this.inspector_mode = InspectorMode::Details;
                                 this.select_commit(oid, cx);
                                 cx.notify();
@@ -361,14 +511,39 @@ impl RepoView {
                             cx.write_to_clipboard(ClipboardItem::new_string(msg_copy.clone()));
                         }))
                     })
+                    .child(rail)
                     .child(
                         div()
+                            .w(px(72.))
+                            .flex_shrink_0()
                             .font_family(mono.clone())
                             .text_xs()
-                            .text_color(primary)
+                            .font_weight(if is_exact_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_exact_selected || is_same_sha {
+                                primary
+                            } else {
+                                muted_fg
+                            })
                             .child(entry.short_oid),
                     )
-                    .child(div().text_xs().text_color(muted_fg).child(selector))
+                    .child(
+                        div()
+                            .w(px(62.))
+                            .flex_shrink_0()
+                            .child(widgets::outline_chip(op_tag, op_color, op_color)),
+                    )
+                    .child(
+                        div()
+                            .w(px(68.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(selector),
+                    )
                     .child(
                         div()
                             .flex_1()

@@ -108,6 +108,12 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Merge SHA256 checksums
+        run: |
+          shopt -s nullglob
+          for f in artifacts/*.sha256; do
+            cat "$f" >> artifacts/SHA256SUMS.txt
+          done
       - name: List release assets
         run: ls -la artifacts
       - uses: softprops/action-gh-release@v2

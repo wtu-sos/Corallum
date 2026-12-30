@@ -764,6 +764,78 @@ impl RepoEntity {
         let repo_key = self.repo_key.clone();
         let common_dir = self.common_dir.clone();
 
+        // Spawn slow CLI metadata probes (`for-each-ref` tracking and `git submodule status`)
+        // independently so they never block in-process `gix` refs/HEAD/badges rendering.
+        if scope.contains(RefreshScope::REFS) {
+            let runner_trk = runner.clone();
+            let root_trk = root.clone();
+            cx.spawn(async move |this, cx| {
+                let repo_label = root_trk
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root_trk.display().to_string());
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let _trk_span = PerfSpan::start_threshold(
+                            "refresh",
+                            format!("branch_tracking({repo_label})"),
+                            5.0,
+                        );
+                        list_branch_tracking(&runner_trk, &root_trk).map_err(|err| err.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.meta_lane.generation == generation
+                        && let Ok(value) = res
+                    {
+                        this.branch_tracking = value;
+                        this.refs_revision = this.refs_revision.wrapping_add(1);
+                        this.finish_lane_update(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        if scope.contains(RefreshScope::SUBMODULES) {
+            if !root.join(".gitmodules").is_file() {
+                if !self.submodules.is_empty() {
+                    self.submodules.clear();
+                    self.meta_revision = self.meta_revision.wrapping_add(1);
+                }
+            } else {
+                let runner_sub = runner.clone();
+                let root_sub = root.clone();
+                cx.spawn(async move |this, cx| {
+                    let repo_label = root_sub
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| root_sub.display().to_string());
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let _s = PerfSpan::start_threshold(
+                                "refresh",
+                                format!("list_submodules({repo_label})"),
+                                2.0,
+                            );
+                            list_submodules(&runner_sub, &root_sub).map_err(|err| err.to_string())
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.meta_lane.generation == generation
+                            && let Ok(value) = res
+                        {
+                            this.submodules = value;
+                            this.meta_revision = this.meta_revision.wrapping_add(1);
+                            this.finish_lane_update(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
@@ -775,7 +847,6 @@ impl RepoEntity {
                         repo_key,
                         common_dir,
                         gix_cache,
-                        runner,
                     )
                 })
                 .await;
@@ -850,6 +921,7 @@ impl RepoEntity {
                             Err(err) => errors.push(format!("submodules: {err}")),
                         }
                     }
+                    let was_loaded = this.loaded_once;
                     if refs_changed {
                         this.refs_revision = this.refs_revision.wrapping_add(1);
                     }
@@ -860,6 +932,19 @@ impl RepoEntity {
                         this.last_error = Some(errors.join("; "));
                     }
                     this.finish_lane_update(cx);
+                    if refs_changed && was_loaded {
+                        let repo_path = this.root.display().to_string();
+                        let branch = this.status.branch.branch.clone().unwrap_or_default();
+                        crate::plugin_bridge::dispatch_event(
+                            corallum_plugin::PluginEventKind::RefsChanged,
+                            repo_path,
+                            branch,
+                            String::new(),
+                            String::new(),
+                            None,
+                            cx,
+                        );
+                    }
                 }
                 this.sync_refreshing_flag();
                 if !this.meta_lane.pending.is_empty() {
@@ -1177,7 +1262,6 @@ fn compute_meta_refresh(
     repo_key: String,
     common_dir: PathBuf,
     gix_cache: Arc<GixHandleCache>,
-    runner: Arc<CliRunner>,
 ) -> MetaOutcome {
     let repo_label = root
         .file_name()
@@ -1246,24 +1330,10 @@ fn compute_meta_refresh(
                 outcome.head = Some(Err(err.to_string()));
             }
         }
-        let _trk_span =
-            PerfSpan::start_threshold("refresh", format!("branch_tracking({repo_label})"), 5.0);
-        outcome.branch_tracking =
-            Some(list_branch_tracking(&runner, &root).map_err(|err| err.to_string()));
     }
     if scope.contains(RefreshScope::STASH) {
         let _s = PerfSpan::start_threshold("refresh", format!("list_stashes({repo_label})"), 2.0);
         outcome.stashes = Some(list_stashes_fast(&common_dir).map_err(|err| err.to_string()));
-    }
-    if scope.contains(RefreshScope::SUBMODULES) {
-        if root.join(".gitmodules").is_file() {
-            let _s =
-                PerfSpan::start_threshold("refresh", format!("list_submodules({repo_label})"), 2.0);
-            outcome.submodules =
-                Some(list_submodules(&runner, &root).map_err(|err| err.to_string()));
-        } else {
-            outcome.submodules = Some(Ok(Vec::new()));
-        }
     }
     outcome
 }
