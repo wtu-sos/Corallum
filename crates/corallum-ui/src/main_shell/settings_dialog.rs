@@ -1107,49 +1107,374 @@ impl MainShell {
                     }
 
                     // Show any Explorer / settings error banner inline.
+                    // Logging directory and file rotation mode (100 MiB roll)
+                    {
+                        let (log_dir_cfg, log_mode) = {
+                            let cfg = AppState::get(cx).config.config();
+                            (cfg.log_dir.clone(), cfg.log_mode)
+                        };
+                        let resolved_dir = {
+                            let state = AppState::get(cx);
+                            state
+                                .config
+                                .config()
+                                .resolved_log_dir(&*state.platform)
+                                .display()
+                                .to_string()
+                        };
+                        let has_custom_dir = !log_dir_cfg.trim().is_empty();
+                        let e_log_dir = entity.clone();
+                        let e_log_reset = entity.clone();
+                        let e_mode_append = entity.clone();
+                        let e_mode_pid = entity.clone();
+                        let init_dir = log_dir_cfg.clone();
+
+                        col = col.child(
+                            v_flex()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr(lang, "日志设置", "Logging")),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .child(format!(
+                                                    "{}: {resolved_dir}",
+                                                    i18n::tr(lang, "目录", "Dir")
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("settings-open-logs")
+                                                .outline()
+                                                .compact()
+                                                .label(i18n::tr(lang, "打开日志目录", "Open Logs Folder"))
+                                                .tooltip(i18n::tr(
+                                                    lang,
+                                                    "在文件管理器中打开性能日志与运行日志目录",
+                                                    "Open the folder containing perf and runtime log files",
+                                                ))
+                                                .on_click(|_, _window, cx| {
+                                                    let dir = corallum_core::perf_log::log_dir()
+                                                        .unwrap_or_else(|| {
+                                                            let state = AppState::get(cx);
+                                                            state
+                                                                .config
+                                                                .config()
+                                                                .resolved_log_dir(&*state.platform)
+                                                        });
+                                                    let _ = std::fs::create_dir_all(&dir);
+                                                    let _ = AppState::platform(cx)
+                                                        .reveal_in_file_manager(&dir);
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("set-log-dir-pick")
+                                                .outline()
+                                                .compact()
+                                                .label(i18n::tr(lang, "设置目录…", "Choose Dir…"))
+                                                .tooltip(i18n::tr(
+                                                    lang,
+                                                    "配置性能日志与运行日志的生成目录（重启后生效）",
+                                                    "Configure directory for performance and runtime logs (takes effect on restart)",
+                                                ))
+                                                .on_click(move |_, window, cx| {
+                                                    let entity = e_log_dir.clone();
+                                                    let initial = (!init_dir.trim().is_empty())
+                                                        .then_some(init_dir.as_str());
+                                                    dialogs::prompt_directory_dialog(
+                                                        window,
+                                                        cx,
+                                                        i18n::tr(
+                                                            lang,
+                                                            "设置日志目录",
+                                                            "Set Log Directory",
+                                                        ),
+                                                        i18n::tr(
+                                                            lang,
+                                                            "输入或选择日志输出目录（留空则使用默认目录，重启后生效）：",
+                                                            "Enter or pick a log directory (leave empty for default; applies on restart):",
+                                                        ),
+                                                        r"例如：D:\logs\corallum",
+                                                        initial,
+                                                        i18n::tr(lang, "选择日志目录", "Select log folder"),
+                                                        i18n::t(lang, "common.save"),
+                                                        move |raw, _window, cx| {
+                                                            let state = cx.global_mut::<AppState>();
+                                                            state.config.config_mut().log_dir = raw;
+                                                            let _ = state.config.save();
+                                                            entity.update(cx, |_, cx| cx.notify());
+                                                        },
+                                                    );
+                                                }),
+                                        )
+                                        .when(has_custom_dir, |row| {
+                                            row.child(
+                                                Button::new("set-log-dir-reset")
+                                                    .ghost()
+                                                    .compact()
+                                                    .label(i18n::tr(lang, "恢复默认", "Reset"))
+                                                    .tooltip(i18n::tr(
+                                                        lang,
+                                                        "清空自定义日志目录，恢复默认缓存目录",
+                                                        "Reset log directory to default cache location",
+                                                    ))
+                                                    .on_click(move |_, _window, cx| {
+                                                        let state = cx.global_mut::<AppState>();
+                                                        state.config.config_mut().log_dir.clear();
+                                                        let _ = state.config.save();
+                                                        e_log_reset.update(cx, |_, cx| cx.notify());
+                                                    }),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            if log_mode
+                                                == corallum_core::perf_log::LogFileMode::Append
+                                            {
+                                                Button::new("set-log-mode-append").primary()
+                                            } else {
+                                                Button::new("set-log-mode-append").outline()
+                                            }
+                                            .compact()
+                                            .label(i18n::tr(
+                                                lang,
+                                                "追加文件 (100M 轮转)",
+                                                "Append (100M rotate)",
+                                            ))
+                                            .tooltip(i18n::tr(
+                                                lang,
+                                                "持续追加写入 perf.log / corallum.log，达到 100 MiB 时轮转为 .1 / .2",
+                                                "Append to perf.log / corallum.log and rotate at 100 MiB",
+                                            ))
+                                            .on_click(move |_, _window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().log_mode =
+                                                    corallum_core::perf_log::LogFileMode::Append;
+                                                let _ = state.config.save();
+                                                e_mode_append.update(cx, |_, cx| cx.notify());
+                                            }),
+                                        )
+                                        .child(
+                                            if log_mode
+                                                == corallum_core::perf_log::LogFileMode::PidFile
+                                            {
+                                                Button::new("set-log-mode-pid").primary()
+                                            } else {
+                                                Button::new("set-log-mode-pid").outline()
+                                            }
+                                            .compact()
+                                            .label(i18n::tr(
+                                                lang,
+                                                "含 PID 文件 (100M 轮转)",
+                                                "PID files (100M rotate)",
+                                            ))
+                                            .tooltip(i18n::tr(
+                                                lang,
+                                                "每次启动按时间戳与 PID 创建独立日志文件，达到 100 MiB 时分片轮转",
+                                                "Create per-process timestamp + PID log files and rotate at 100 MiB",
+                                            ))
+                                            .on_click(move |_, _window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().log_mode =
+                                                    corallum_core::perf_log::LogFileMode::PidFile;
+                                                let _ = state.config.save();
+                                                e_mode_pid.update(cx, |_, cx| cx.notify());
+                                            }),
+                                        )
+                                        .child(div().text_xs().text_color(muted_fg).child(
+                                            i18n::tr(
+                                                lang,
+                                                "下次启动生效",
+                                                "Applies on restart",
+                                            ),
+                                        )),
+                                ),
+                        );
+                    }
+
                     let err_msg = entity.read(cx).manager_error.clone();
                     if let Some(err) = err_msg {
                         col = col.child(div().text_xs().text_color(danger).child(err));
                     }
 
-                    col = col.child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(format!(
-                                        "{} {}",
-                                        i18n::t(lang, "settings.config_file"),
-                                        config_path.display()
-                                    )),
-                            )
-                            .child(
-                                Button::new("settings-open-logs")
-                                    .ghost()
-                                    .compact()
-                                    .label(i18n::tr(lang, "打开日志目录", "Open Logs Folder"))
-                                    .tooltip(i18n::tr(
-                                        lang,
-                                        "在文件管理器中打开性能日志与运行日志目录",
-                                        "Open the folder containing perf and runtime log files",
-                                    ))
-                                    .on_click(|_, _window, cx| {
-                                        let dir = corallum_core::perf_log::log_dir()
-                                            .unwrap_or_else(|| {
-                                                AppState::platform(cx).cache_dir().join("logs")
-                                            });
-                                        let _ = std::fs::create_dir_all(&dir);
-                                        let _ = AppState::platform(cx).reveal_in_file_manager(&dir);
-                                    }),
-                            ),
-                    );
+                    // Separate Config File section (defaults next to executable).
+                    {
+                        let has_custom_cfg =
+                            corallum_workspace::has_custom_config_dir(&*AppState::platform(cx));
+                        let cfg_dir_current = config_path
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| {
+                                corallum_workspace::default_executable_config_dir(
+                                    &*AppState::platform(cx),
+                                )
+                            });
+                        let cfg_dir_open = cfg_dir_current.clone();
+                        let cfg_dir_init = cfg_dir_current.display().to_string();
+                        let e_cfg_pick = entity.clone();
+                        let e_cfg_reset = entity.clone();
+
+                        col = col.child(
+                            v_flex()
+                                .w_full()
+                                .pt_2()
+                                .gap_1p5()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr(lang, "配置文件", "Configuration File")),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(format!(
+                                            "{} {}",
+                                            i18n::t(lang, "settings.config_file"),
+                                            config_path.display()
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            Button::new("settings-open-config-dir")
+                                                .outline()
+                                                .compact()
+                                                .label(i18n::tr(
+                                                    lang,
+                                                    "打开配置目录",
+                                                    "Open Config Folder",
+                                                ))
+                                                .tooltip(i18n::tr(
+                                                    lang,
+                                                    "在文件管理器中打开 config.toml 所在目录",
+                                                    "Open the folder containing config.toml",
+                                                ))
+                                                .on_click(move |_, _window, cx| {
+                                                    let _ =
+                                                        std::fs::create_dir_all(&cfg_dir_open);
+                                                    let _ = AppState::platform(cx)
+                                                        .reveal_in_file_manager(&cfg_dir_open);
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("set-config-dir-pick")
+                                                .outline()
+                                                .compact()
+                                                .label(i18n::tr(lang, "设置目录…", "Choose Dir…"))
+                                                .tooltip(i18n::tr(
+                                                    lang,
+                                                    "迁移 config.toml 到指定目录（默认位于可执行文件同级目录）",
+                                                    "Move config.toml to a custom folder (defaults beside executable)",
+                                                ))
+                                                .on_click(move |_, window, cx| {
+                                                    let entity = e_cfg_pick.clone();
+                                                    let initial = cfg_dir_init.clone();
+                                                    dialogs::prompt_directory_dialog(
+                                                        window,
+                                                        cx,
+                                                        i18n::tr(
+                                                            lang,
+                                                            "设置配置文件目录",
+                                                            "Set Config Directory",
+                                                        ),
+                                                        i18n::tr(
+                                                            lang,
+                                                            "选择存放 config.toml 的目录（默认放在执行文件同级目录）：",
+                                                            "Choose where to store config.toml (defaults beside the executable):",
+                                                        ),
+                                                        r"例如：D:\config\corallum",
+                                                        Some(&initial),
+                                                        i18n::tr(
+                                                            lang,
+                                                            "选择配置目录",
+                                                            "Select config folder",
+                                                        ),
+                                                        i18n::t(lang, "common.save"),
+                                                        move |raw, _window, cx| {
+                                                            let trimmed = raw.trim();
+                                                            if trimmed.is_empty() {
+                                                                return;
+                                                            }
+                                                            let target = std::path::PathBuf::from(trimmed);
+                                                            let platform = AppState::platform(cx);
+                                                            let res = corallum_workspace::save_custom_config_dir(
+                                                                &*platform,
+                                                                Some(&target),
+                                                            )
+                                                            .and_then(|dir| {
+                                                                cx.global_mut::<AppState>()
+                                                                    .config
+                                                                    .relocate(&dir)
+                                                            });
+                                                            if let Err(err) = res {
+                                                                entity.update(cx, |s, cx| {
+                                                                    s.manager_error = Some(format!(
+                                                                        "保存配置目录失败：{err}"
+                                                                    ));
+                                                                    cx.notify();
+                                                                });
+                                                            } else {
+                                                                entity.update(cx, |s, cx| {
+                                                                    s.manager_error = None;
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        },
+                                                    );
+                                                }),
+                                        )
+                                        .when(has_custom_cfg, |row| {
+                                            row.child(
+                                                Button::new("set-config-dir-reset")
+                                                    .ghost()
+                                                    .compact()
+                                                    .label(i18n::tr(lang, "恢复默认", "Reset"))
+                                                    .tooltip(i18n::tr(
+                                                        lang,
+                                                        "将 config.toml 恢复到可执行文件同级目录",
+                                                        "Reset config.toml back beside the executable",
+                                                    ))
+                                                    .on_click(move |_, _window, cx| {
+                                                        let platform = AppState::platform(cx);
+                                                        if let Ok(default_dir) = corallum_workspace::save_custom_config_dir(
+                                                            &*platform,
+                                                            None,
+                                                        ) {
+                                                            let _ = cx
+                                                                .global_mut::<AppState>()
+                                                                .config
+                                                                .relocate(&default_dir);
+                                                        }
+                                                        e_cfg_reset.update(cx, |_, cx| cx.notify());
+                                                    }),
+                                            )
+                                        }),
+                                ),
+                        );
+                    }
 
                     content.child(
                         div()

@@ -29,7 +29,8 @@ pub use batch::{
 };
 pub use config::{
     AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext, ThemePreset,
-    ToolSetting,
+    ToolSetting, default_executable_config_dir, has_custom_config_dir, resolve_app_config_dir,
+    save_custom_config_dir,
 };
 pub use cross_search::{
     CROSS_SEARCH_CAP_PRESETS, DEFAULT_PER_REPO_MATCH_CAP, DEFAULT_SEARCH_CONCURRENCY, GrepMatch,
@@ -61,7 +62,9 @@ pub use refresh::RefreshScope;
 pub use update::{
     AvailableUpdate, DEFAULT_UPDATE_FEED_URL, ReleaseAsset, ReleaseInfo,
     UPDATE_MANIFEST_SCHEMA_VERSION, UpdateChannel, UpdateCheckOutcome, UpdateManifest,
-    compare_release, current_platform_key, fetch_manifest,
+    build_windows_replace_script, compare_release, compute_file_sha256, current_platform_key,
+    download_and_verify_asset, extract_portable_zip, fetch_manifest,
+    spawn_windows_self_replace_and_relaunch,
 };
 pub use watcher::{
     IGNORED_WORKTREE_DIRS, METADATA_DEBOUNCE, RepoWatcher, WORKTREE_DEBOUNCE, WatchChannel,

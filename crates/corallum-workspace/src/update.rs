@@ -208,16 +208,22 @@ pub fn fetch_manifest(
             .map_err(|err| format!("failed to read update manifest {url}: {err}"))?
     } else {
         let mut command = Command::new("curl");
+        command.args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-time",
+            "8",
+        ]);
+        // On Windows schannel, corporate proxies/firewalls often block CRL/OCSP
+        // revocation endpoints, triggering CRYPT_E_NO_REVOCATION_CHECK (0x80092012).
+        // `--ssl-revoke-best-effort` keeps full TLS chain & hostname verification
+        // enabled while ignoring unreachable revocation servers.
+        #[cfg(windows)]
+        command.arg("--ssl-revoke-best-effort");
         command
-            .args([
-                "--silent",
-                "--show-error",
-                "--fail",
-                "--location",
-                "--max-time",
-                "8",
-                url,
-            ])
+            .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -236,6 +242,273 @@ pub fn fetch_manifest(
 
     serde_json::from_str::<UpdateManifest>(&body)
         .map_err(|err| format!("invalid update manifest JSON: {err}"))
+}
+
+/// Download a release archive from `url` (`https://`, `http://`, or `file://`)
+/// to `dest_path` and verify its SHA-256 checksum when `expected_sha256` is
+/// non-empty. Deletes `dest_path` on checksum mismatch.
+pub fn download_and_verify_asset(
+    platform: &dyn PlatformServices,
+    url: &str,
+    expected_sha256: Option<&str>,
+    dest_path: &Path,
+) -> Result<(), String> {
+    let url = url.trim();
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create update dir {}: {err}", parent.display()))?;
+    }
+    if let Some(rest) = url.strip_prefix("file://") {
+        let cleaned = rest
+            .strip_prefix('/')
+            .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(rest);
+        std::fs::copy(Path::new(cleaned), dest_path)
+            .map_err(|err| format!("failed to copy update asset {cleaned}: {err}"))?;
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        let mut command = Command::new("curl");
+        command.args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-time",
+            "120",
+        ]);
+        #[cfg(windows)]
+        command.arg("--ssl-revoke-best-effort");
+        command
+            .arg("--output")
+            .arg(dest_path)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform.configure_background_command(&mut command);
+        let output = command
+            .output()
+            .map_err(|err| format!("failed to invoke curl: {err}"))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(dest_path);
+            return Err(format!(
+                "download failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    } else {
+        return Err(format!("unsupported update asset URL scheme: {url}"));
+    }
+
+    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = compute_file_sha256(platform, dest_path)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = std::fs::remove_file(dest_path);
+            return Err(format!(
+                "SHA-256 mismatch: expected {expected}, got {actual}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Compute lowercase hex SHA-256 checksum of `path` using OS built-in tools
+/// (zero extra dependencies, zero `unsafe`).
+pub fn compute_file_sha256(platform: &dyn PlatformServices, path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
+                path.display().to_string().replace('\'', "''")
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        platform.configure_background_command(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|err| format!("failed to run SHA-256 check: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "SHA-256 check failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("sha256sum");
+        cmd.arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform.configure_background_command(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|err| format!("failed to run sha256sum: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "sha256sum failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(text.split_whitespace().next().unwrap_or("").to_lowercase())
+    }
+}
+
+/// Extract a downloaded portable Windows ZIP archive and return the path to
+/// `corallum.exe` inside `extract_dir`.
+pub fn extract_portable_zip(
+    platform: &dyn PlatformServices,
+    zip_path: &Path,
+    extract_dir: &Path,
+) -> Result<std::path::PathBuf, String> {
+    if extract_dir.exists() {
+        let _ = std::fs::remove_dir_all(extract_dir);
+    }
+    std::fs::create_dir_all(extract_dir)
+        .map_err(|err| format!("failed to create extract dir: {err}"))?;
+
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip_path.display().to_string().replace('\'', "''"),
+            extract_dir.display().to_string().replace('\'', "''")
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform.configure_background_command(&mut cmd);
+        let out = cmd
+            .output()
+            .map_err(|err| format!("failed to extract update zip: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "extract failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let exe = extract_dir.join("corallum.exe");
+        if !exe.is_file() {
+            return Err(format!(
+                "extracted archive does not contain corallum.exe at {}",
+                exe.display()
+            ));
+        }
+        Ok(exe)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (platform, zip_path);
+        Err("in-place ZIP self-update is currently supported on Windows only".to_string())
+    }
+}
+
+/// Build the Windows `.cmd` helper script that waits for `current_pid` to exit,
+/// backs up `target_exe` to `.old`, replaces it with `new_exe`, relaunches it,
+/// and cleans up `staging_dir` plus itself.
+pub fn build_windows_replace_script(
+    current_pid: u32,
+    target_exe: &Path,
+    new_exe: &Path,
+    staging_dir: &Path,
+) -> String {
+    let target = target_exe.display();
+    let source = new_exe.display();
+    let staging = staging_dir.display();
+    format!(
+        "@echo off\r\n\
+setlocal\r\n\
+set \"PID={current_pid}\"\r\n\
+set \"TARGET={target}\"\r\n\
+set \"BACKUP={target}.old\"\r\n\
+set \"SOURCE={source}\"\r\n\
+set \"STAGING={staging}\"\r\n\
+set /a TRIES=0\r\n\
+:wait_exit\r\n\
+tasklist /FI \"PID eq %PID%\" 2>nul | findstr /R /C:\"\\<%PID%\\>\" >nul\r\n\
+if not errorlevel 1 (\r\n\
+  set /a TRIES+=1\r\n\
+  if %TRIES% GEQ 30 goto replace\r\n\
+  timeout /t 1 /nobreak >nul\r\n\
+  goto wait_exit\r\n\
+)\r\n\
+:replace\r\n\
+set /a COPYTRIES=0\r\n\
+:copy_loop\r\n\
+if exist \"%BACKUP%\" del /F /Q \"%BACKUP%\" >nul 2>&1\r\n\
+move /Y \"%TARGET%\" \"%BACKUP%\" >nul 2>&1\r\n\
+copy /Y \"%SOURCE%\" \"%TARGET%\" >nul 2>&1\r\n\
+if errorlevel 1 (\r\n\
+  set /a COPYTRIES+=1\r\n\
+  if %COPYTRIES% LSS 6 (\r\n\
+    timeout /t 1 /nobreak >nul\r\n\
+    goto copy_loop\r\n\
+  )\r\n\
+  if exist \"%BACKUP%\" move /Y \"%BACKUP%\" \"%TARGET%\" >nul 2>&1\r\n\
+  goto cleanup\r\n\
+)\r\n\
+start \"\" \"%TARGET%\"\r\n\
+:cleanup\r\n\
+rmdir /S /Q \"%STAGING%\" >nul 2>&1\r\n\
+del /F /Q \"%~f0\" >nul 2>&1\r\n"
+    )
+}
+
+/// Verify the target executable's directory is writable, write the helper
+/// replacement script, and spawn it detached so the caller can exit cleanly.
+pub fn spawn_windows_self_replace_and_relaunch(
+    platform: &dyn PlatformServices,
+    current_pid: u32,
+    target_exe: &Path,
+    new_exe: &Path,
+    staging_dir: &Path,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let parent = target_exe
+            .parent()
+            .ok_or_else(|| "cannot determine current executable directory".to_string())?;
+        // Quick write-permission probe before replacing anything.
+        let probe = parent.join(format!(".corallum-update-probe-{current_pid}"));
+        std::fs::write(&probe, b"ok").map_err(|err| {
+            format!(
+                "no write permission to {} (use the download link instead): {err}",
+                parent.display()
+            )
+        })?;
+        let _ = std::fs::remove_file(&probe);
+
+        let script_path = std::env::temp_dir().join(format!("corallum-update-{current_pid}.cmd"));
+        let script = build_windows_replace_script(current_pid, target_exe, new_exe, staging_dir);
+        std::fs::write(&script_path, script.as_bytes())
+            .map_err(|err| format!("failed to write update script: {err}"))?;
+
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", &script_path.display().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        platform.configure_background_command(&mut cmd);
+        cmd.spawn()
+            .map_err(|err| format!("failed to spawn update helper: {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (platform, current_pid, target_exe, new_exe, staging_dir);
+        Err("self-replace updater is currently supported on Windows only".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -318,5 +591,40 @@ mod tests {
 
         std::fs::write(&file, "{ invalid").unwrap();
         assert!(fetch_manifest(&*platform, &file.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn download_verifies_sha256_and_deletes_on_mismatch() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src = dir.path().join("asset.zip");
+        let dst_ok = dir.path().join("out-ok.zip");
+        let dst_bad = dir.path().join("out-bad.zip");
+        std::fs::write(&src, b"corallum-update-payload").expect("write asset");
+        let platform = corallum_platform::default_platform();
+        let expected = compute_file_sha256(&*platform, &src).expect("compute sha256");
+        let file_url = format!("file:///{}", src.display().to_string().replace('\\', "/"));
+
+        download_and_verify_asset(&*platform, &file_url, Some(&expected), &dst_ok)
+            .expect("matching sha256 succeeds");
+        assert!(dst_ok.is_file());
+
+        let err = download_and_verify_asset(&*platform, &file_url, Some("0000dead"), &dst_bad)
+            .expect_err("mismatched sha256 must fail");
+        assert!(err.contains("SHA-256 mismatch"));
+        assert!(!dst_bad.exists(), "corrupted file must be removed");
+    }
+
+    #[test]
+    fn build_windows_replace_script_contains_pid_backup_and_relaunch() {
+        let script = build_windows_replace_script(
+            1234,
+            Path::new(r"D:\apps\Corallum\corallum.exe"),
+            Path::new(r"D:\cache\extracted\corallum.exe"),
+            Path::new(r"D:\cache\v0.3.0"),
+        );
+        assert!(script.contains("PID=1234"));
+        assert!(script.contains(r"TARGET=D:\apps\Corallum\corallum.exe"));
+        assert!(script.contains(r"SOURCE=D:\cache\extracted\corallum.exe"));
+        assert!(script.contains("start \"\" \"%TARGET%\""));
     }
 }

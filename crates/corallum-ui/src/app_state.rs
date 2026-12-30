@@ -55,6 +55,10 @@ pub struct AppState {
     pub update_banner_dismissed: bool,
     /// Status message from the last manual update check.
     pub update_status_msg: Option<String>,
+    /// Whether an in-place self-update download/extract is currently running.
+    pub update_in_progress: bool,
+    /// Live progress or error message shown inside the update banner.
+    pub update_installing_msg: Option<String>,
 }
 
 impl Global for AppState {}
@@ -64,11 +68,12 @@ impl AppState {
     /// and before opening any window.
     pub fn init(cx: &mut App, platform: Arc<dyn PlatformServices>) {
         let config_dir = platform.config_dir();
+        let app_config_dir = corallum_workspace::resolve_app_config_dir(&*platform);
         let runner = Arc::new(CliRunner::new(Arc::clone(&platform)));
         let gix_cache = Arc::new(GixHandleCache::new(DEFAULT_GIX_CACHE_CAPACITY));
         let recent = RecentReposStore::load(&config_dir);
         let workspaces = WorkspaceStore::load(&config_dir);
-        let config = ConfigStore::load(&config_dir);
+        let config = ConfigStore::load_or_create_default(&app_config_dir);
         let detected_tools = platform.detect_external_tools();
 
         let active_workspace_id = recent
@@ -100,6 +105,8 @@ impl AppState {
             available_update: None,
             update_banner_dismissed: false,
             update_status_msg: None,
+            update_in_progress: false,
+            update_installing_msg: None,
         });
     }
 

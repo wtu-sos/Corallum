@@ -165,6 +165,12 @@ pub struct AppConfig {
     /// Maximum matches retained per repository during cross-repo search (default `200`).
     #[serde(default = "default_cross_search_per_repo_cap")]
     pub cross_search_per_repo_cap: usize,
+    /// Optional custom directory for performance and runtime logs (empty = `<cache_dir>/logs`).
+    #[serde(default)]
+    pub log_dir: String,
+    /// Log file naming & 100 MiB rotation mode (`append` or `pid_file`).
+    #[serde(default)]
+    pub log_mode: corallum_core::perf_log::LogFileMode,
 }
 
 fn default_hook_concurrency() -> usize {
@@ -182,6 +188,16 @@ impl AppConfig {
             crate::cross_search::DEFAULT_PER_REPO_MATCH_CAP
         } else {
             self.cross_search_per_repo_cap.clamp(10, 5000)
+        }
+    }
+
+    /// Resolved log directory (custom `log_dir` when non-empty, else `<cache_dir>/logs`).
+    pub fn resolved_log_dir(&self, platform: &dyn corallum_platform::PlatformServices) -> PathBuf {
+        let trimmed = self.log_dir.trim();
+        if trimmed.is_empty() {
+            platform.cache_dir().join("logs")
+        } else {
+            PathBuf::from(trimmed)
         }
     }
 }
@@ -204,11 +220,120 @@ pub struct ConfigStore {
     config: AppConfig,
 }
 
+/// Filename storing an optional custom `config.toml` directory pointer.
+const CONFIG_DIR_POINTER_FILE: &str = "config-dir.txt";
+
+/// Default directory for `config.toml`: the directory containing the running
+/// executable (falling back to `platform.config_dir()` if unavailable).
+pub fn default_executable_config_dir(
+    platform: &dyn corallum_platform::PlatformServices,
+) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| platform.config_dir())
+}
+
+fn pointer_candidates(platform: &dyn corallum_platform::PlatformServices) -> Vec<PathBuf> {
+    let exe_dir = default_executable_config_dir(platform);
+    let fallback = platform.config_dir();
+    if exe_dir == fallback {
+        vec![exe_dir.join(CONFIG_DIR_POINTER_FILE)]
+    } else {
+        vec![
+            exe_dir.join(CONFIG_DIR_POINTER_FILE),
+            fallback.join(CONFIG_DIR_POINTER_FILE),
+        ]
+    }
+}
+
+/// Resolve the active directory containing `config.toml`.
+///
+/// Uses the custom directory recorded in `config-dir.txt` when present and
+/// non-empty; otherwise defaults to the executable's directory.
+pub fn resolve_app_config_dir(platform: &dyn corallum_platform::PlatformServices) -> PathBuf {
+    for candidate in pointer_candidates(platform) {
+        if let Ok(text) = std::fs::read_to_string(&candidate) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    default_executable_config_dir(platform)
+}
+
+/// Return `true` when the user has overridden the default config directory.
+pub fn has_custom_config_dir(platform: &dyn corallum_platform::PlatformServices) -> bool {
+    for candidate in pointer_candidates(platform) {
+        if let Ok(text) = std::fs::read_to_string(&candidate)
+            && !text.trim().is_empty()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Persist or clear the custom `config.toml` directory override pointer and
+/// return the resulting active config directory.
+pub fn save_custom_config_dir(
+    platform: &dyn corallum_platform::PlatformServices,
+    custom_dir: Option<&Path>,
+) -> Result<PathBuf, ConfigError> {
+    let candidates = pointer_candidates(platform);
+    match custom_dir {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            let text = dir.display().to_string();
+            let mut last_err = None;
+            for candidate in &candidates {
+                if let Some(parent) = candidate.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(candidate, text.as_bytes()) {
+                    Ok(()) => return Ok(dir.to_path_buf()),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            Err(ConfigError::Io(last_err.unwrap_or_else(|| {
+                std::io::Error::other("no writable pointer path")
+            })))
+        }
+        _ => {
+            for candidate in &candidates {
+                if candidate.exists() {
+                    let _ = std::fs::remove_file(candidate);
+                }
+            }
+            Ok(default_executable_config_dir(platform))
+        }
+    }
+}
+
 impl ConfigStore {
     /// Load `<config_dir>/config.toml`, falling back to defaults when missing
     /// or corrupted.
     pub fn load(config_dir: &Path) -> Self {
         Self::load_from_file(config_dir.join("config.toml"))
+    }
+
+    /// Load `<config_dir>/config.toml` and write out a default configuration
+    /// file immediately if it does not exist yet.
+    pub fn load_or_create_default(config_dir: &Path) -> Self {
+        let file_path = config_dir.join("config.toml");
+        let existed = file_path.is_file();
+        let store = Self::load_from_file(file_path);
+        if !existed {
+            let _ = store.save();
+        }
+        store
+    }
+
+    /// Move this store's backing file to `<new_dir>/config.toml` and save the
+    /// current configuration there immediately.
+    pub fn relocate(&mut self, new_dir: &Path) -> Result<(), ConfigError> {
+        self.file_path = new_dir.join("config.toml");
+        self.save()
     }
 
     /// Load from an explicit TOML path.

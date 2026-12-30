@@ -428,11 +428,21 @@ impl MainShell {
             }
             return;
         }
-        // Only auto-check when a custom feed URL is configured or manually triggered.
-        if !manual && feed_url.trim().is_empty() {
-            return;
-        }
         let platform = AppState::platform(cx);
+        // When `update_feed_url` is empty, `fetch_manifest` falls back to
+        // `DEFAULT_UPDATE_FEED_URL` so startup checks run automatically.
+        corallum_core::perf_log::app_info(
+            "update",
+            format!(
+                "checking updates (manual={manual}, channel={}, url={})",
+                channel.label(),
+                if feed_url.trim().is_empty() {
+                    corallum_workspace::DEFAULT_UPDATE_FEED_URL
+                } else {
+                    feed_url.trim()
+                }
+            ),
+        );
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -450,23 +460,127 @@ impl MainShell {
                 let state = cx.global_mut::<AppState>();
                 match result {
                     Ok(corallum_workspace::UpdateCheckOutcome::UpdateAvailable(upd)) => {
+                        corallum_core::perf_log::app_info(
+                            "update",
+                            format!("update available: v{}", upd.version),
+                        );
                         state.update_status_msg = Some(format!("发现新版本 v{}", upd.version));
                         state.available_update = Some(upd);
                         state.update_banner_dismissed = false;
                     }
                     Ok(corallum_workspace::UpdateCheckOutcome::UpToDate) => {
+                        corallum_core::perf_log::app_info("update", "already up to date");
                         state.update_status_msg = Some("当前已是最新版本。".to_string());
                     }
                     Ok(corallum_workspace::UpdateCheckOutcome::Disabled) => {
                         state.update_status_msg = Some("更新检查已禁用。".to_string());
                     }
                     Err(err) => {
+                        corallum_core::perf_log::app_warn(
+                            "update",
+                            format!("update check failed (manual={manual}): {err}"),
+                        );
                         if manual {
                             state.update_status_msg = Some(format!("检查更新失败：{err}"));
                         }
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download, verify SHA-256, extract, schedule self-replace, and relaunch.
+    pub(super) fn start_self_update(
+        &mut self,
+        upd: corallum_workspace::AvailableUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if AppState::get(cx).update_in_progress {
+            return;
+        }
+        let Some(url) = upd.download_url.clone().filter(|u| !u.trim().is_empty()) else {
+            let state = cx.global_mut::<AppState>();
+            state.update_installing_msg = Some("该版本未提供当前平台的自动更新包。".to_string());
+            cx.notify();
+            return;
+        };
+        let target_exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(err) => {
+                let state = cx.global_mut::<AppState>();
+                state.update_installing_msg = Some(format!("无法定位当前程序路径：{err}"));
+                cx.notify();
+                return;
+            }
+        };
+        let platform = AppState::platform(cx);
+        let staging_dir = platform
+            .cache_dir()
+            .join("update")
+            .join(format!("v{}", upd.version));
+        let zip_path = staging_dir.join(format!("corallum-{}.zip", upd.version));
+        let extract_dir = staging_dir.join("extracted");
+        let sha256 = upd.sha256.clone();
+        let ver = upd.version.clone();
+        let current_pid = std::process::id();
+
+        {
+            let state = cx.global_mut::<AppState>();
+            state.update_in_progress = true;
+            state.update_installing_msg = Some(format!("正在下载并校验 v{ver}…"));
+        }
+        corallum_core::perf_log::app_info(
+            "update",
+            format!("starting self-update to v{ver} from {url}"),
+        );
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    corallum_workspace::download_and_verify_asset(
+                        &*platform,
+                        &url,
+                        sha256.as_deref(),
+                        &zip_path,
+                    )?;
+                    let new_exe = corallum_workspace::extract_portable_zip(
+                        &*platform,
+                        &zip_path,
+                        &extract_dir,
+                    )?;
+                    corallum_workspace::spawn_windows_self_replace_and_relaunch(
+                        &*platform,
+                        current_pid,
+                        &target_exe,
+                        &new_exe,
+                        &staging_dir,
+                    )?;
+                    Ok::<_, String>(())
+                })
+                .await;
+
+            let _ = this.update(cx, |_shell, cx| match result {
+                Ok(()) => {
+                    corallum_core::perf_log::app_info(
+                        "update",
+                        format!("self-update v{ver} staged; quitting to apply & relaunch"),
+                    );
+                    cx.quit();
+                }
+                Err(err) => {
+                    corallum_core::perf_log::app_error(
+                        "update",
+                        format!("self-update v{ver} failed: {err}"),
+                    );
+                    let state = cx.global_mut::<AppState>();
+                    state.update_in_progress = false;
+                    state.update_installing_msg = Some(format!("自动更新失败：{err}"));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1296,6 +1410,19 @@ impl Render for MainShell {
             .child(header);
         if let Some(upd) = update_banner {
             let copy_url = upd.download_url.clone().unwrap_or_default();
+            let can_auto_update = cfg!(windows) && copy_url.to_ascii_lowercase().ends_with(".zip");
+            let updating = AppState::get(cx).update_in_progress;
+            let install_msg = AppState::get(cx).update_installing_msg.clone();
+            let banner_text = match install_msg {
+                Some(msg) => format!("v{}：{msg}", upd.version),
+                None => format!(
+                    "{} v{}：{}",
+                    crate::i18n::tr(lang, "发现新版本", "Update available"),
+                    upd.version,
+                    upd.notes
+                ),
+            };
+            let upd_for_btn = upd.clone();
             shell_col = shell_col.child(
                 h_flex()
                     .w_full()
@@ -1306,12 +1433,24 @@ impl Render for MainShell {
                     .border_b_1()
                     .border_color(border)
                     .bg(primary.opacity(0.14))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .child(format!("发现新版本 v{}：{}", upd.version, upd.notes)),
-                    )
+                    .child(div().flex_1().text_xs().child(banner_text))
+                    .when(can_auto_update, |row| {
+                        row.child(
+                            Button::new("update-now")
+                                .primary()
+                                .compact()
+                                .loading(updating)
+                                .label(crate::i18n::tr(lang, "立即更新", "Update Now"))
+                                .tooltip(crate::i18n::tr(
+                                    lang,
+                                    "自动下载、校验 SHA-256、替换程序并重启",
+                                    "Download, verify SHA-256, replace executable, and relaunch",
+                                ))
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.start_self_update(upd_for_btn.clone(), cx);
+                                })),
+                        )
+                    })
                     .when(!copy_url.is_empty(), |row| {
                         row.child(
                             Button::new("update-copy-url")
@@ -1478,8 +1617,11 @@ fn register_key_bindings(cx: &mut App) {
 
 /// Launch the Corallum desktop application on the current thread.
 pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf>) {
-    let log_dir = platform.cache_dir().join("logs");
-    if let Some(path) = corallum_core::perf_log::init(&log_dir) {
+    let app_config_dir = corallum_workspace::resolve_app_config_dir(&*platform);
+    let config_store = corallum_workspace::ConfigStore::load_or_create_default(&app_config_dir);
+    let log_dir = config_store.config().resolved_log_dir(&*platform);
+    let log_mode = config_store.config().log_mode;
+    if let Some(path) = corallum_core::perf_log::init_with_mode(&log_dir, log_mode) {
         eprintln!("Corallum perf log: {}", path.display());
     }
     if let Some(rpath) = corallum_core::perf_log::runtime_log_path() {
@@ -1488,8 +1630,9 @@ pub fn run_app(platform: Arc<dyn PlatformServices>, initial_repo: Option<PathBuf
     corallum_core::perf_log::app_info(
         "startup",
         format!(
-            "launching Corallum v{} initial_repo={:?}",
+            "launching Corallum v{} log_dir={} log_mode={log_mode:?} initial_repo={:?}",
             env!("CARGO_PKG_VERSION"),
+            log_dir.display(),
             initial_repo
         ),
     );

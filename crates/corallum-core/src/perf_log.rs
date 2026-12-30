@@ -16,10 +16,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use chrono::Local;
+use serde::{Deserialize, Serialize};
 
-/// Rotate an active log file when it grows beyond 5 MiB during a session.
-const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
-/// Maximum number of session log files retained per stream (`perf-*` / `corallum-*`).
+/// Rotate an active log file when it grows beyond 100 MiB.
+pub const MAX_LOG_BYTES: u64 = 100 * 1024 * 1024;
+/// Maximum number of log files retained per stream (`perf*` / `corallum*`).
 const MAX_LOG_FILES: usize = 10;
 /// Flag spans taking at least this many milliseconds as `[SLOW]`.
 const SLOW_THRESHOLD_MS: u64 = 50;
@@ -27,6 +28,18 @@ const SLOW_THRESHOLD_MS: u64 = 50;
 const FREEZE_THRESHOLD_MS: u64 = 250;
 /// Flush performance log immediately for spans taking at least this many milliseconds.
 const FLUSH_THRESHOLD_MS: u64 = 20;
+
+/// File-naming and rotation mode for Corallum performance & runtime logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFileMode {
+    /// Append to a stable `<prefix>.log` file and rotate to `.1`, `.2`, ... at 100 MiB.
+    #[default]
+    Append,
+    /// Create a per-process `<prefix>-<YYYYMMDD-HHMMSS>-pid<PID>.log` file and
+    /// rotate to `-part<N>.log` at 100 MiB.
+    PidFile,
+}
 
 /// Severity level for daily runtime log entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +62,7 @@ impl LogLevel {
 struct RollingStream {
     dir: PathBuf,
     prefix: &'static str,
+    mode: LogFileMode,
     stamp: String,
     pid: u32,
     part: usize,
@@ -58,22 +72,38 @@ struct RollingStream {
 }
 
 impl RollingStream {
-    fn open(dir: &Path, prefix: &'static str, stamp: &str, pid: u32) -> Option<Self> {
-        prune_old_logs(dir, prefix, MAX_LOG_FILES.saturating_sub(1));
-        let path = make_log_path(dir, prefix, stamp, pid, 0);
+    fn open(
+        dir: &Path,
+        prefix: &'static str,
+        mode: LogFileMode,
+        stamp: &str,
+        pid: u32,
+    ) -> Option<Self> {
+        let path = match mode {
+            LogFileMode::Append => dir.join(format!("{prefix}.log")),
+            LogFileMode::PidFile => {
+                prune_old_logs(dir, prefix, MAX_LOG_FILES.saturating_sub(1));
+                make_log_path(dir, prefix, stamp, pid, 0)
+            }
+        };
+        let mut existing_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if mode == LogFileMode::Append && existing_len >= MAX_LOG_BYTES {
+            rotate_append_backups(dir, prefix, MAX_LOG_FILES.saturating_sub(1));
+            existing_len = 0;
+        }
         let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .ok()?;
-        let mode = if cfg!(debug_assertions) {
+        let build_mode = if cfg!(debug_assertions) {
             "debug"
         } else {
             "release"
         };
         let mut writer = BufWriter::new(file);
         let header = format!(
-            "===== Corallum {prefix} session start {} pid={pid} mode={mode} os={}-{} =====\n",
+            "===== Corallum {prefix} session start {} pid={pid} mode={build_mode} os={}-{} =====\n",
             Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -83,11 +113,12 @@ impl RollingStream {
         Some(Self {
             dir: dir.to_path_buf(),
             prefix,
+            mode,
             stamp: stamp.to_string(),
             pid,
             part: 0,
             active_path: path,
-            written: header.len() as u64,
+            written: existing_len.saturating_add(header.len() as u64),
             writer,
         })
     }
@@ -107,9 +138,22 @@ impl RollingStream {
 
     fn rotate(&mut self) {
         let _ = self.writer.flush();
-        self.part += 1;
-        prune_old_logs(&self.dir, self.prefix, MAX_LOG_FILES.saturating_sub(1));
-        let next_path = make_log_path(&self.dir, self.prefix, &self.stamp, self.pid, self.part);
+        let next_path = match self.mode {
+            LogFileMode::Append => {
+                // Drop handle before renaming on Windows.
+                let temp = self.dir.join(format!("{}.log", self.prefix));
+                if let Ok(dummy) = File::open(if cfg!(windows) { "NUL" } else { "/dev/null" }) {
+                    self.writer = BufWriter::new(dummy);
+                }
+                rotate_append_backups(&self.dir, self.prefix, MAX_LOG_FILES.saturating_sub(1));
+                temp
+            }
+            LogFileMode::PidFile => {
+                self.part += 1;
+                prune_old_logs(&self.dir, self.prefix, MAX_LOG_FILES.saturating_sub(1));
+                make_log_path(&self.dir, self.prefix, &self.stamp, self.pid, self.part)
+            }
+        };
         if let Ok(file) = OpenOptions::new()
             .create(true)
             .append(true)
@@ -128,6 +172,26 @@ impl RollingStream {
             let _ = self.writer.write_all(header.as_bytes());
             self.written = header.len() as u64;
         }
+    }
+}
+
+fn rotate_append_backups(dir: &Path, prefix: &str, max_backups: usize) {
+    if max_backups == 0 {
+        let _ = fs::remove_file(dir.join(format!("{prefix}.log")));
+        return;
+    }
+    let oldest = dir.join(format!("{prefix}.log.{max_backups}"));
+    let _ = fs::remove_file(&oldest);
+    for idx in (1..max_backups).rev() {
+        let from = dir.join(format!("{prefix}.log.{idx}"));
+        let to = dir.join(format!("{prefix}.log.{}", idx + 1));
+        if from.exists() {
+            let _ = fs::rename(&from, &to);
+        }
+    }
+    let active = dir.join(format!("{prefix}.log"));
+    if active.exists() {
+        let _ = fs::rename(&active, dir.join(format!("{prefix}.log.1")));
     }
 }
 
@@ -180,13 +244,19 @@ struct LoggerState {
 
 static LOGGER: OnceLock<Option<LoggerState>> = OnceLock::new();
 
-/// Initialize both the rolling performance log (`perf-*.log`) and daily runtime
-/// diagnostic log (`corallum-*.log`) inside `log_dir`, and install a panic hook
-/// that records uncaught panics to the runtime log.
+/// Initialize both the performance and runtime diagnostic logs inside `log_dir`
+/// using [`LogFileMode::Append`], and install a panic hook.
+pub fn init(log_dir: &Path) -> Option<PathBuf> {
+    init_with_mode(log_dir, LogFileMode::Append)
+}
+
+/// Initialize both the performance and runtime diagnostic logs inside `log_dir`
+/// using the requested [`LogFileMode`], and install a panic hook that records
+/// uncaught panics to the runtime log.
 ///
 /// Safe to call more than once; only the first call opens the files.
 /// Returns the active performance log file path if initialization succeeded.
-pub fn init(log_dir: &Path) -> Option<PathBuf> {
+pub fn init_with_mode(log_dir: &Path, mode: LogFileMode) -> Option<PathBuf> {
     LOGGER
         .get_or_init(|| {
             if fs::create_dir_all(log_dir).is_err() {
@@ -194,8 +264,8 @@ pub fn init(log_dir: &Path) -> Option<PathBuf> {
             }
             let pid = std::process::id();
             let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-            let perf = RollingStream::open(log_dir, "perf", &stamp, pid)?;
-            let runtime = RollingStream::open(log_dir, "corallum", &stamp, pid)?;
+            let perf = RollingStream::open(log_dir, "perf", mode, &stamp, pid)?;
+            let runtime = RollingStream::open(log_dir, "corallum", mode, &stamp, pid)?;
             let perf_path = perf.active_path.clone();
             let runtime_path = runtime.active_path.clone();
 
@@ -456,5 +526,26 @@ mod tests {
             remaining.contains(&"corallum-20261230-100000-pid0.log".to_string()),
             "different prefix must not be pruned"
         );
+    }
+
+    #[test]
+    fn rotate_append_backups_shifts_and_caps_files() {
+        let dir = tempfile::tempdir().expect("temp append dir");
+        fs::write(dir.path().join("perf.log"), "active").unwrap();
+        fs::write(dir.path().join("perf.log.1"), "old1").unwrap();
+        fs::write(dir.path().join("perf.log.2"), "old2").unwrap();
+
+        rotate_append_backups(dir.path(), "perf", 2);
+
+        assert!(!dir.path().join("perf.log").exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("perf.log.1")).unwrap(),
+            "active"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("perf.log.2")).unwrap(),
+            "old1"
+        );
+        assert!(!dir.path().join("perf.log.3").exists());
     }
 }
