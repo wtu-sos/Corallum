@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corallum-core",
  "corallum-platform",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corallum-platform",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "thiserror 2.0.27",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corallum-platform",
  "serde",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corallum-core",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "corallum-workspace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corallum-core",
