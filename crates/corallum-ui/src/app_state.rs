@@ -212,6 +212,17 @@ impl AppState {
     ///
     /// Returns an error message when `path` is not inside a Git repository.
     pub fn get_or_open_repo(path: &Path, cx: &mut App) -> Result<Entity<RepoEntity>, String> {
+        Self::get_or_open_repo_deferred(path, true, cx)
+    }
+
+    /// Resolve (or create) the shared [`RepoEntity`] for `path`, optionally
+    /// deferring the initial `RefreshScope::ALL` refresh so multi-tab startup
+    /// can prioritize the active tab.
+    pub fn get_or_open_repo_deferred(
+        path: &Path,
+        initial_refresh: bool,
+        cx: &mut App,
+    ) -> Result<Entity<RepoEntity>, String> {
         let platform = Self::platform(cx);
         let gix_cache = Self::gix_cache(cx);
         let normalized = platform.normalize_repo_path(path);
@@ -252,7 +263,9 @@ impl AppState {
             state.recent.record_opened(&root, Utc::now());
             let _ = state.recent.save();
         }
-        entity.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+        if initial_refresh {
+            entity.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+        }
         Ok(entity)
     }
 

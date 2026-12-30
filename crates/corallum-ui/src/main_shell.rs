@@ -335,7 +335,7 @@ impl MainShell {
                 (state.open_tabs.clone(), state.last_active_repo.clone())
             };
             for path in saved_tabs.into_iter().filter(|path| path.is_dir()).take(8) {
-                shell.open_repo_tab(path, window, cx);
+                shell.open_repo_tab_inner(path, false, window, cx);
             }
             if !shell.tabs.is_empty() {
                 if let Some(index) = last_active.and_then(|target| {
@@ -345,9 +345,12 @@ impl MainShell {
                         .position(|tab| tab.repo.read(cx).root == target)
                 }) {
                     shell.active_tab = Some(index);
+                } else {
+                    shell.active_tab = Some(0);
                 }
                 shell.manager_open = false;
                 shell.manager_error = None;
+                shell.refresh_active_then_defer_inactive(cx);
             } else {
                 shell.manager_open = true;
             }
@@ -586,6 +589,53 @@ impl MainShell {
         .detach();
     }
 
+    /// Immediately refresh the active tab (if not yet loaded/refreshing) and
+    /// defer background refresh of inactive unloaded tabs by 400ms to avoid
+    /// startup thread and disk IO spikes.
+    fn refresh_active_then_defer_inactive(&mut self, cx: &mut Context<Self>) {
+        let active_idx = self.active_tab;
+        if let Some(tab) = active_idx.and_then(|idx| self.tabs.get(idx)) {
+            let needs = {
+                let r = tab.repo.read(cx);
+                !r.loaded_once && !r.refreshing
+            };
+            if needs {
+                tab.repo
+                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+            }
+        }
+        let deferred: Vec<Entity<RepoEntity>> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| Some(*idx) != active_idx)
+            .filter(|(_, tab)| {
+                let r = tab.repo.read(cx);
+                !r.loaded_once && !r.refreshing
+            })
+            .map(|(_, tab)| tab.repo.clone())
+            .collect();
+        if !deferred.is_empty() {
+            cx.spawn(async move |_this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                cx.update(|cx| {
+                    for repo in deferred {
+                        let still_needs = {
+                            let r = repo.read(cx);
+                            !r.loaded_once && !r.refreshing
+                        };
+                        if still_needs {
+                            repo.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Open (or focus) a repository tab for `path`.
     pub(super) fn open_repo_tab(
         &mut self,
@@ -593,11 +643,21 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_repo_tab_inner(path, true, window, cx);
+    }
+
+    fn open_repo_tab_inner(
+        &mut self,
+        path: PathBuf,
+        initial_refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut span = corallum_core::perf_log::PerfSpan::start(
             "ui",
             format!("open_repo_tab({})", path.display()),
         );
-        match AppState::get_or_open_repo(&path, cx) {
+        match AppState::get_or_open_repo_deferred(&path, initial_refresh, cx) {
             Ok(repo) => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.repo == repo) {
                     self.active_tab = Some(index);
@@ -688,6 +748,16 @@ impl MainShell {
         self.manager_open = false;
         self.dashboard_open = false;
         self.cross_search_open = false;
+        if let Some(tab) = self.tabs.get(index) {
+            let needs_load = {
+                let r = tab.repo.read(cx);
+                !r.loaded_once && !r.refreshing
+            };
+            if needs_load {
+                tab.repo
+                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+            }
+        }
         self.reconcile_watchers_and_poller(cx);
         self.persist(cx);
         cx.notify();
@@ -782,7 +852,7 @@ impl MainShell {
                 next_tabs.push(tab);
                 continue;
             }
-            if let Ok(repo) = AppState::get_or_open_repo(&path, cx) {
+            if let Ok(repo) = AppState::get_or_open_repo_deferred(&path, false, cx) {
                 let view = cx.new(|cx| RepoView::new(repo.clone(), window, cx));
                 {
                     let r = repo.read(cx);
@@ -833,6 +903,7 @@ impl MainShell {
             if !self.dashboard_open && !self.cross_search_open {
                 self.manager_open = false;
             }
+            self.refresh_active_then_defer_inactive(cx);
         }
         self.reconcile_watchers_and_poller(cx);
         self.persist(cx);
