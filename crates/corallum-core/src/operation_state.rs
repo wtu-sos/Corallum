@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 pub enum RepoOperationState {
     /// Merge with conflicts or awaiting commit (`MERGE_HEAD`).
     Merging,
-    /// Interactive or non-interactive rebase in progress (`rebase-merge`,
-    /// `rebase-apply`, or `REBASE_HEAD`).
+    /// Interactive or non-interactive rebase in progress (`rebase-merge` or
+    /// `rebase-apply`).
     Rebasing,
     /// Cherry-pick in progress (`CHERRY_PICK_HEAD`).
     CherryPicking,
@@ -92,15 +92,10 @@ pub fn detect_operation_state(git_dir: &Path) -> Option<RepoOperationInfo> {
         });
     }
 
-    if git_dir.join("REBASE_HEAD").is_file() {
-        return Some(RepoOperationInfo {
-            state: RepoOperationState::Rebasing,
-            step: None,
-            total_steps: None,
-            head_name: None,
-            stopped_sha: read_trimmed_file(&git_dir.join("REBASE_HEAD")),
-        });
-    }
+    // Note: Do not treat a standalone `REBASE_HEAD` file as an active rebase.
+    // Git defines an in-progress rebase strictly by `rebase-merge/` or
+    // `rebase-apply/`, and can leave a stale `REBASE_HEAD` file behind after a
+    // rebase finishes, aborts, or fails.
 
     if git_dir.join("MERGE_HEAD").is_file() {
         return Some(RepoOperationInfo {
@@ -190,10 +185,13 @@ mod tests {
         assert_eq!(merge.state, RepoOperationState::Merging);
         assert_eq!(merge.stopped_sha.as_deref(), Some("cccc3333"));
 
+        // A standalone stale REBASE_HEAD must not override or fabricate a rebase.
         std::fs::write(git_dir.join("REBASE_HEAD"), "eeee5555\n").unwrap();
         assert_eq!(
-            detect_operation_state(git_dir).expect("rebase head").state,
-            RepoOperationState::Rebasing
+            detect_operation_state(git_dir)
+                .expect("merge remains active")
+                .state,
+            RepoOperationState::Merging
         );
 
         let apply = git_dir.join("rebase-apply");
@@ -206,6 +204,7 @@ mod tests {
         assert_eq!(rebase_apply.step, Some(2));
         assert_eq!(rebase_apply.total_steps, Some(5));
         assert_eq!(rebase_apply.head_name.as_deref(), Some("feature/x"));
+        assert_eq!(rebase_apply.stopped_sha.as_deref(), Some("eeee5555"));
 
         let merge_dir = git_dir.join("rebase-merge");
         std::fs::create_dir_all(&merge_dir).unwrap();
@@ -219,5 +218,19 @@ mod tests {
         assert_eq!(rebase_merge.total_steps, Some(7));
         assert_eq!(rebase_merge.head_name.as_deref(), Some("main"));
         assert_eq!(rebase_merge.stopped_sha.as_deref(), Some("ffff6666"));
+    }
+
+    #[test]
+    fn stale_rebase_head_alone_is_not_rebasing() {
+        let dir = tempfile::tempdir().expect("temp git_dir");
+        let git_dir = dir.path();
+
+        std::fs::write(
+            git_dir.join("REBASE_HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+
+        assert_eq!(detect_operation_state(git_dir), None);
     }
 }

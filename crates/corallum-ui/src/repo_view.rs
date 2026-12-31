@@ -1619,31 +1619,61 @@ impl RepoView {
         }
 
         if let Some(err) = error {
-            container = container.child(
-                h_flex()
-                    .w_full()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(danger)
-                            .child(format!("仓库刷新错误：{err}")),
-                    ),
-            );
+            let err_copy = format!("仓库刷新错误：{err}");
+            let copy_err_btn = Button::new("repo-refresh-error-copy")
+                .ghost()
+                .compact()
+                .icon(widgets::btn_icon("icons/copy.svg"))
+                .label(crate::i18n::tr(lang, "复制", "Copy"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "复制刷新错误信息到剪贴板",
+                    "Copy refresh error message to clipboard",
+                ))
+                .on_click(move |_, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(err_copy.clone()));
+                });
+            container =
+                container.child(
+                    h_flex()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(border)
+                        .child(div().flex_1().min_w_0().text_xs().text_color(danger).child(
+                            format!(
+                                "{}: {err}",
+                                crate::i18n::tr(lang, "仓库刷新错误", "Refresh error")
+                            ),
+                        ))
+                        .child(copy_err_btn),
+                );
         }
         if let Some((message, is_error)) = &self.notice {
             let color = if *is_error { danger } else { theme.success };
             let text = message.clone();
+            let text_copy = message.clone();
+            let copy_btn = Button::new("repo-notice-copy")
+                .ghost()
+                .compact()
+                .icon(widgets::btn_icon("icons/copy.svg"))
+                .label(crate::i18n::tr(lang, "复制", "Copy"))
+                .tooltip(crate::i18n::tr(
+                    lang,
+                    "复制当前提示/错误信息到剪贴板",
+                    "Copy this notice or error message to clipboard",
+                ))
+                .on_click(move |_, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text_copy.clone()));
+                });
             let dismiss = Button::new("repo-notice-dismiss")
                 .ghost()
                 .compact()
                 .label("×")
-                .tooltip("关闭此提示信息")
+                .tooltip(crate::i18n::tr(lang, "关闭此提示信息", "Dismiss notice"))
                 .on_click(cx.listener(|this, _, _window, cx| {
                     this.notice = None;
                     cx.notify();
@@ -1657,7 +1687,15 @@ impl RepoView {
                     .items_center()
                     .border_b_1()
                     .border_color(border)
-                    .child(div().flex_1().text_xs().text_color(color).child(text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(color)
+                            .child(text),
+                    )
+                    .child(copy_btn)
                     .child(dismiss),
             );
         }
