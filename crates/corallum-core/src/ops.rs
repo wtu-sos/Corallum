@@ -159,7 +159,17 @@ pub fn discard_files(
 /// If the target exists, symlinks are resolved and must remain inside
 /// `work_dir`.
 fn resolve_within_workdir(work_dir: &Path, relative: &str) -> Result<PathBuf, OpsError> {
-    if relative.is_empty() {
+    if relative.is_empty()
+        || relative.contains('\0')
+        || relative.starts_with('/')
+        || relative.starts_with('\\')
+    {
+        return Err(OpsError::InvalidPath(relative.to_string()));
+    }
+    // Reject Windows drive-prefixed paths (e.g. `C:\...` / `C:/...`) on every
+    // platform; `Path::components` only recognizes them as absolute on Windows.
+    let bytes = relative.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return Err(OpsError::InvalidPath(relative.to_string()));
     }
     let rel_path = Path::new(relative);

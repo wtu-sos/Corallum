@@ -165,7 +165,20 @@ fn discard_restores_tracked_and_removes_untracked_and_rejects_escaping_paths() {
     );
     assert!(matches!(escaped, Err(OpsError::InvalidPath(_))));
 
+    let absolute_path = std::env::temp_dir().join("corallum-outside.txt");
     let absolute = discard_files(
+        &runner,
+        repo.path(),
+        repo.path(),
+        &[DiscardTarget {
+            path: absolute_path.to_string_lossy().into_owned(),
+            untracked: true,
+        }],
+    );
+    assert!(matches!(absolute, Err(OpsError::InvalidPath(_))));
+
+    // Windows-style absolute paths are rejected on every platform.
+    let win_absolute = discard_files(
         &runner,
         repo.path(),
         repo.path(),
@@ -174,7 +187,7 @@ fn discard_restores_tracked_and_removes_untracked_and_rejects_escaping_paths() {
             untracked: true,
         }],
     );
-    assert!(matches!(absolute, Err(OpsError::InvalidPath(_))));
+    assert!(matches!(win_absolute, Err(OpsError::InvalidPath(_))));
 }
 
 #[test]
