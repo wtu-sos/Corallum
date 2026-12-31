@@ -316,30 +316,37 @@ pub fn download_and_verify_asset(
 pub fn compute_file_sha256(platform: &dyn PlatformServices, path: &Path) -> Result<String, String> {
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("powershell");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLowerInvariant()",
-                path.display().to_string().replace('\'', "''")
-            ),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        // Use native `certutil.exe` instead of PowerShell `Get-FileHash` because
+        // CI/restricted environments may omit `Microsoft.PowerShell.Utility` from
+        // `PSModulePath`. `certutil` outputs the 64-char hex digest on its own line.
+        let mut cmd = Command::new("certutil");
+        cmd.arg("-hashfile")
+            .arg(path)
+            .arg("SHA256")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         platform.configure_background_command(&mut cmd);
         let out = cmd
             .output()
-            .map_err(|err| format!("failed to run SHA-256 check: {err}"))?;
+            .map_err(|err| format!("failed to run certutil SHA-256 check: {err}"))?;
         if !out.status.success() {
             return Err(format!(
                 "SHA-256 check failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            if compact.len() == 64 && compact.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(compact.to_ascii_lowercase());
+            }
+        }
+        Err(format!(
+            "failed to parse SHA-256 digest from certutil output: {}",
+            stdout.trim()
+        ))
     }
     #[cfg(not(windows))]
     {
@@ -379,7 +386,7 @@ pub fn extract_portable_zip(
     #[cfg(windows)]
     {
         let script = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('{}', '{}')",
             zip_path.display().to_string().replace('\'', "''"),
             extract_dir.display().to_string().replace('\'', "''")
         );
