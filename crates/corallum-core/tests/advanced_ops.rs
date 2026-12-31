@@ -176,16 +176,26 @@ fn external_merge_tool_handles_uu_and_aa_missing_base_conflicts() {
     assert!(!outcome.completed);
     assert_eq!(outcome.paused_state, Some(RepoOperationState::Merging));
 
-    // Mock merge tool using PowerShell: writes resolved content to `$MERGED`
-    // and exits 0.
-    let ps = std::path::PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-    let template = vec![
-        "-NoProfile".to_string(),
-        "-Command".to_string(),
-        "Set-Content -Path '$MERGED' -Value 'resolved-by-mock' -NoNewline".to_string(),
-    ];
+    // Mock merge tool writing resolved content to `$MERGED` and exiting 0.
+    #[cfg(windows)]
+    let (tool, template) = (
+        std::path::PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Set-Content -Path '$MERGED' -Value 'resolved-by-mock' -NoNewline".to_string(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (tool, template) = (
+        std::path::PathBuf::from("/bin/sh"),
+        vec![
+            "-c".to_string(),
+            "printf 'resolved-by-mock' > \"$MERGED\"".to_string(),
+        ],
+    );
     let platform = corallum_platform::default_platform();
-    let res = launch_external_merge(&r, &*platform, repo.path(), "both.txt", &ps, &template)
+    let res = launch_external_merge(&r, &*platform, repo.path(), "both.txt", &tool, &template)
         .expect("external merge");
     assert_eq!(res.exit_code, Some(0));
     assert!(res.conflict_markers_cleared);

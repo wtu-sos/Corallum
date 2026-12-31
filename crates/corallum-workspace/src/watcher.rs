@@ -457,125 +457,127 @@ mod tests {
 
     #[test]
     fn filters_metadata_and_worktree_paths() {
-        let git_dir = Path::new(r"D:\work\repo\.git");
-        let common = git_dir;
+        #[cfg(windows)]
+        let base = Path::new(r"D:\work\repo");
+        #[cfg(not(windows))]
+        let base = Path::new("/work/repo");
+        #[cfg(windows)]
+        let other_root = Path::new(r"D:\other\repo");
+        #[cfg(not(windows))]
+        let other_root = Path::new("/other/repo");
 
-        let event_for = |path: &str| Event {
+        let git_dir = base.join(".git");
+        let common = git_dir.as_path();
+
+        let event_for = |path: PathBuf| Event {
             kind: notify::EventKind::Any,
-            paths: vec![PathBuf::from(path)],
+            paths: vec![path],
             attrs: Default::default(),
         };
 
         assert!(metadata_event_relevant(
-            &event_for(r"D:\work\repo\.git\HEAD"),
-            git_dir,
+            &event_for(git_dir.join("HEAD")),
+            &git_dir,
             common
         ));
         assert!(metadata_event_relevant(
-            &event_for(r"D:\work\repo\.git\refs\heads\main"),
-            git_dir,
+            &event_for(git_dir.join("refs").join("heads").join("main")),
+            &git_dir,
             common
         ));
         assert!(!metadata_event_relevant(
-            &event_for(r"D:\work\repo\.git\index.lock"),
-            git_dir,
+            &event_for(git_dir.join("index.lock")),
+            &git_dir,
             common
         ));
         assert!(!metadata_event_relevant(
-            &event_for(r"D:\work\repo\.git\objects\ab\cdef"),
-            git_dir,
+            &event_for(git_dir.join("objects").join("ab").join("cdef")),
+            &git_dir,
             common
         ));
         assert!(!metadata_event_relevant(
-            &event_for(r"D:\work\repo\.git\logs\HEAD"),
-            git_dir,
+            &event_for(git_dir.join("logs").join("HEAD")),
+            &git_dir,
             common
         ));
         assert_eq!(
-            metadata_event_scope(&event_for(r"D:\work\repo\.git\index"), git_dir, common),
+            metadata_event_scope(&event_for(git_dir.join("index")), &git_dir, common),
             RefreshScope::STATUS
         );
         assert_eq!(
             metadata_event_scope(
-                &event_for(r"D:\work\repo\.git\refs\tags\v1.0"),
-                git_dir,
+                &event_for(git_dir.join("refs").join("tags").join("v1.0")),
+                &git_dir,
                 common
             ),
             RefreshScope::REFS | RefreshScope::GRAPH
         );
         assert_eq!(
-            metadata_event_scope(&event_for(r"D:\work\repo\.git\refs\stash"), git_dir, common),
+            metadata_event_scope(
+                &event_for(git_dir.join("refs").join("stash")),
+                &git_dir,
+                common
+            ),
             RefreshScope::STASH
         );
         assert_eq!(
-            metadata_event_scope(&event_for(r"D:\work\repo\.git\MERGE_HEAD"), git_dir, common),
+            metadata_event_scope(&event_for(git_dir.join("MERGE_HEAD")), &git_dir, common),
             RefreshScope::STATUS | RefreshScope::OPERATION_STATE
         );
         assert_eq!(
-            metadata_event_scope(
-                &event_for(r"D:\work\repo\.git\COMMIT_EDITMSG"),
-                git_dir,
-                common
-            ),
+            metadata_event_scope(&event_for(git_dir.join("COMMIT_EDITMSG")), &git_dir, common),
             RefreshScope::NONE
         );
         assert_eq!(
-            metadata_event_scope(&event_for(r"D:\work\repo\.git\config"), git_dir, common),
+            metadata_event_scope(&event_for(git_dir.join("config")), &git_dir, common),
             RefreshScope::NONE
         );
-        // Linked worktree where common_dir has `..\..` relative to git_dir.
-        let wt_git = Path::new(r"D:\work\repo\.git\worktrees\wt");
-        let wt_common = Path::new(r"D:\work\repo\.git\worktrees\wt\..\..");
+        // Linked worktree where common_dir has `../..` relative to git_dir.
+        let wt_git = git_dir.join("worktrees").join("wt");
+        let wt_common = wt_git.join("..").join("..");
         assert_eq!(
             metadata_event_scope(
-                &event_for(r"D:\work\repo\.git\worktrees\wt\..\..\refs\heads\wt-branch"),
-                wt_git,
-                wt_common
+                &event_for(wt_common.join("refs").join("heads").join("wt-branch")),
+                &wt_git,
+                &wt_common
             ),
             RefreshScope::STATUS | RefreshScope::REFS | RefreshScope::GRAPH
         );
         assert_eq!(
             metadata_event_scope(
-                &event_for(r"D:\work\repo\.git\worktrees\wt\..\..\objects\ab\cdef"),
-                wt_git,
-                wt_common
+                &event_for(wt_common.join("objects").join("ab").join("cdef")),
+                &wt_git,
+                &wt_common
             ),
             RefreshScope::NONE
         );
 
-        let root = Path::new(r"D:\work\repo");
         assert!(worktree_event_relevant(
-            Path::new(r"D:\work\repo\src\main.rs"),
-            root
+            &base.join("src").join("main.rs"),
+            base
         ));
         assert!(worktree_event_relevant(
-            Path::new(r"D:\work\repo\src\target\keep.txt"),
-            root
+            &base.join("src").join("target").join("keep.txt"),
+            base
         ));
         assert!(!worktree_event_relevant(
-            Path::new(r"D:\work\repo\target\debug\app.exe"),
-            root
+            &base.join("target").join("debug").join("app.exe"),
+            base
         ));
         assert!(!worktree_event_relevant(
-            Path::new(r"D:\work\repo\node_modules\pkg\index.js"),
-            root
+            &base.join("node_modules").join("pkg").join("index.js"),
+            base
         ));
         assert!(!worktree_event_relevant(
-            Path::new(r"D:\work\repo\Binaries\game.exe"),
-            root
+            &base.join("Binaries").join("game.exe"),
+            base
         ));
+        assert!(!worktree_event_relevant(&git_dir.join("index"), base));
         assert!(!worktree_event_relevant(
-            Path::new(r"D:\work\repo\.git\index"),
-            root
+            &base.join("sub").join(".git").join("config"),
+            base
         ));
-        assert!(!worktree_event_relevant(
-            Path::new(r"D:\work\repo\sub\.git\config"),
-            root
-        ));
-        assert!(!worktree_event_relevant(
-            Path::new(r"D:\other\repo\file.txt"),
-            root
-        ));
+        assert!(!worktree_event_relevant(&other_root.join("file.txt"), base));
     }
 
     #[test]

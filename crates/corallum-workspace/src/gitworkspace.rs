@@ -277,22 +277,40 @@ mod tests {
 
     #[test]
     fn relative_path_export_and_cross_drive_fallback() {
-        assert_eq!(
-            make_relative_forward_slash(Path::new(r"D:\team\client"), Path::new(r"D:\team")),
-            "./client"
-        );
-        assert_eq!(
-            make_relative_forward_slash(Path::new(r"D:\shared-tools"), Path::new(r"D:\team")),
-            "../shared-tools"
-        );
-        assert_eq!(
-            make_relative_forward_slash(Path::new(r"D:\team"), Path::new(r"D:\team")),
-            "."
-        );
-        assert_eq!(
-            make_relative_forward_slash(Path::new(r"E:\other\repo"), Path::new(r"D:\team")),
-            "E:/other/repo"
-        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                make_relative_forward_slash(Path::new(r"D:\team\client"), Path::new(r"D:\team")),
+                "./client"
+            );
+            assert_eq!(
+                make_relative_forward_slash(Path::new(r"D:\shared-tools"), Path::new(r"D:\team")),
+                "../shared-tools"
+            );
+            assert_eq!(
+                make_relative_forward_slash(Path::new(r"D:\team"), Path::new(r"D:\team")),
+                "."
+            );
+            assert_eq!(
+                make_relative_forward_slash(Path::new(r"E:\other\repo"), Path::new(r"D:\team")),
+                "E:/other/repo"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                make_relative_forward_slash(Path::new("/team/client"), Path::new("/team")),
+                "./client"
+            );
+            assert_eq!(
+                make_relative_forward_slash(Path::new("/shared-tools"), Path::new("/team")),
+                "../shared-tools"
+            );
+            assert_eq!(
+                make_relative_forward_slash(Path::new("/team"), Path::new("/team")),
+                "."
+            );
+        }
     }
 
     #[test]

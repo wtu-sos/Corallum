@@ -390,6 +390,7 @@ pub fn lexical_normalize(path: &Path, base: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn strips_verbatim_disk_prefix() {
         assert_eq!(
@@ -402,11 +403,25 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn strips_verbatim_unc_prefix() {
         assert_eq!(
             strip_extended_prefix(Path::new(r"\\?\UNC\server\share\repo")),
             PathBuf::from(r"\\server\share\repo")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn strip_extended_prefix_is_noop_on_non_windows() {
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\D:\git\Corallum")),
+            PathBuf::from(r"\\?\D:\git\Corallum")
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\?\UNC\server\share\repo")
         );
     }
 
@@ -424,15 +439,30 @@ mod tests {
 
     #[test]
     fn lexical_normalize_resolves_relative_segments() {
-        let base = Path::new(r"D:\work");
-        assert_eq!(
-            lexical_normalize(Path::new(r"..\other\repo\."), base),
-            PathBuf::from(r"D:\other\repo")
-        );
-        assert_eq!(
-            lexical_normalize(Path::new(r"D:\a\b\..\c"), base),
-            PathBuf::from(r"D:\a\c")
-        );
+        #[cfg(windows)]
+        {
+            let base = Path::new(r"D:\work");
+            assert_eq!(
+                lexical_normalize(Path::new(r"..\other\repo\."), base),
+                PathBuf::from(r"D:\other\repo")
+            );
+            assert_eq!(
+                lexical_normalize(Path::new(r"D:\a\b\..\c"), base),
+                PathBuf::from(r"D:\a\c")
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let base = Path::new("/work");
+            assert_eq!(
+                lexical_normalize(Path::new("../other/repo/."), base),
+                PathBuf::from("/other/repo")
+            );
+            assert_eq!(
+                lexical_normalize(Path::new("/a/b/../c"), base),
+                PathBuf::from("/a/c")
+            );
+        }
     }
 
     #[test]
