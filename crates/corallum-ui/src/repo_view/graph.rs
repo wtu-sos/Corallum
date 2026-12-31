@@ -843,3 +843,30 @@ fn paint_disc(window: &mut Window, cx: Pixels, cy: Pixels, radius: Pixels, color
         BorderStyle::Solid,
     ));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn lane_metrics_scales_and_clamps_wide_histories() {
+        let (step0, w0) = lane_metrics(0);
+        assert_eq!(step0, LANE_WIDTH);
+        assert_eq!(w0, 2.0 * LANE_WIDTH);
+
+        let (step5, w5) = lane_metrics(5);
+        assert_eq!(step5, LANE_WIDTH);
+        assert_eq!(w5, 5.0 * LANE_WIDTH);
+
+        let (step_huge, w_huge) = lane_metrics(100);
+        assert_eq!(step_huge, MIN_LANE_WIDTH);
+        assert_eq!(w_huge, MAX_GRAPH_WIDTH);
+        let palette = lane_palette();
+        assert_eq!(palette.len(), 8);
+        for i in 0..palette.len() {
+            for j in (i + 1)..palette.len() {
+                assert_ne!(palette[i], palette[j], "palette colors must be distinct");
+            }
+        }
+    }
+}

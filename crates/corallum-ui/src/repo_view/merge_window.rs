@@ -2151,5 +2151,17 @@ mod tests {
         let (empty_text, empty_count) = extract_pane_lines(&[], MergePane::Ours, 0..=2);
         assert_eq!(empty_count, 0);
         assert_eq!(empty_text, "");
+
+        let sel = PaneLineSelection {
+            pane: MergePane::Ours,
+            anchor_row: 2,
+            cursor_row: 0,
+        };
+        assert_eq!(sel.range(), 0..=2);
+        assert!(sel.contains(MergePane::Ours, 1));
+        assert!(!sel.contains(MergePane::Theirs, 1));
+        assert_eq!(MergePane::Ours.label(), "OURS");
+        assert_eq!(MergePane::Base.label(), "BASE");
+        assert_eq!(MergePane::Theirs.label(), "THEIRS");
     }
 }

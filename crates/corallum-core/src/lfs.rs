@@ -100,8 +100,11 @@ pub fn lfs_prune(runner: &CliRunner, repo_path: &Path) -> Result<(), CliError> {
 
 pub fn lfs_locks(runner: &CliRunner, repo_path: &Path) -> Result<Vec<LfsLock>, CliError> {
     let output = runner.run(CliRequest::read(repo_path.to_path_buf(), ["lfs", "locks"]))?;
-    Ok(output
-        .stdout
+    Ok(parse_lfs_locks(&output.stdout))
+}
+
+fn parse_lfs_locks(stdout: &str) -> Vec<LfsLock> {
+    stdout
         .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
@@ -113,7 +116,7 @@ pub fn lfs_locks(runner: &CliRunner, repo_path: &Path) -> Result<Vec<LfsLock>, C
                 .unwrap_or_default();
             Some(LfsLock { path, owner, id })
         })
-        .collect())
+        .collect()
 }
 
 pub fn lfs_lock(runner: &CliRunner, repo_path: &Path, path: &str) -> Result<(), CliError> {
@@ -155,5 +158,90 @@ mod tests {
             parse_gitattributes_lfs_patterns(attrs),
             vec!["*.psd".to_string(), "*.png".to_string()]
         );
+    }
+
+    #[test]
+    fn detect_lfs_reads_gitattributes_and_lfs_commands_record_invocations() {
+        let dir = tempfile::tempdir().expect("temp repo");
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git init");
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+        )
+        .expect("write attrs");
+
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        let status = detect_lfs(&runner, dir.path());
+        assert!(status.uses_lfs_in_attributes);
+        assert_eq!(status.tracked_patterns, vec!["*.bin".to_string()]);
+
+        // Exercise each LFS wrapper command and assert explicit results: if
+        // git-lfs is absent, every write returns Err; if installed, records match.
+        let results = [
+            ("track", lfs_track(&runner, dir.path(), "*.dat").is_ok()),
+            ("untrack", lfs_untrack(&runner, dir.path(), "*.dat").is_ok()),
+            ("pull", lfs_pull(&runner, dir.path()).is_ok()),
+            ("fetch", lfs_fetch(&runner, dir.path()).is_ok()),
+            ("prune", lfs_prune(&runner, dir.path()).is_ok()),
+            ("locks", lfs_locks(&runner, dir.path()).is_ok()),
+            ("lock", lfs_lock(&runner, dir.path(), "a.bin").is_ok()),
+            (
+                "unlock_force",
+                lfs_unlock(&runner, dir.path(), "a.bin", true).is_ok(),
+            ),
+            (
+                "unlock",
+                lfs_unlock(&runner, dir.path(), "a.bin", false).is_ok(),
+            ),
+        ];
+        if !status.installed {
+            for (name, ok) in results {
+                assert!(
+                    !ok,
+                    "expected git lfs {name} to fail when git-lfs is absent"
+                );
+            }
+        }
+
+        let (_, records) = runner.recent_records(20, false);
+        let has_tail = |tail: &[&str]| {
+            records.iter().any(|r| {
+                let args: Vec<&str> = r.args.iter().map(String::as_str).collect();
+                args.ends_with(tail)
+            })
+        };
+        assert!(has_tail(&["lfs", "version"]));
+        assert!(has_tail(&["lfs", "track", "*.dat"]));
+        assert!(has_tail(&["lfs", "untrack", "*.dat"]));
+        assert!(has_tail(&["lfs", "pull"]));
+        assert!(has_tail(&["lfs", "fetch"]));
+        assert!(has_tail(&["lfs", "prune"]));
+        assert!(has_tail(&["lfs", "locks"]));
+        assert!(has_tail(&["lfs", "lock", "a.bin"]));
+        assert!(has_tail(&["lfs", "unlock", "--force", "a.bin"]));
+        assert!(has_tail(&["lfs", "unlock", "a.bin"]));
+    }
+
+    #[test]
+    fn parse_lfs_locks_handles_id_prefix_partial_and_blank_lines() {
+        let parsed = parse_lfs_locks(
+            "\nassets/hero.psd\talice\tID:1234\nassets/map.bin bob 5678\nsolo.dat\n",
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(
+            parsed[0],
+            LfsLock {
+                path: "assets/hero.psd".to_string(),
+                owner: "alice".to_string(),
+                id: "1234".to_string(),
+            }
+        );
+        assert_eq!(parsed[1].id, "5678");
+        assert_eq!(parsed[2].owner, "");
+        assert_eq!(parsed[2].id, "");
     }
 }

@@ -626,4 +626,78 @@ mod tests {
         assert!(windows_registry::CURRENT_USER.open(&dir_key).is_err());
         let _ = windows_registry::CURRENT_USER.remove_tree(&test_root);
     }
+
+    #[test]
+    fn background_command_external_wait_detached_and_tool_detection_work() {
+        let platform = WindowsPlatformServices::default();
+
+        // Background creation flag helper sets CREATE_NO_WINDOW via CommandExt.
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", "exit", "0"]);
+        platform.configure_background_command(&mut cmd);
+        assert_eq!(cmd.status().expect("configured cmd").code(), Some(0));
+
+        // Safe short-lived command returning exit code 0.
+        let code = platform
+            .run_external_wait(
+                Path::new("cmd.exe"),
+                &["/C".to_string(), "exit".to_string(), "0".to_string()],
+                Some(&std::env::temp_dir()),
+            )
+            .expect("cmd wait");
+        assert_eq!(code, Some(0));
+
+        // Non-zero exit code is surfaced cleanly.
+        let err_code = platform
+            .run_external_wait(
+                Path::new("cmd.exe"),
+                &["/C".to_string(), "exit".to_string(), "7".to_string()],
+                None,
+            )
+            .expect("cmd wait 7");
+        assert_eq!(err_code, Some(7));
+
+        // Missing executable produces PlatformError::Launch.
+        assert!(matches!(
+            platform.run_external_wait(Path::new("corallum-no-such-exe-xyz.exe"), &[], None),
+            Err(PlatformError::Launch { .. })
+        ));
+        assert!(matches!(
+            platform.launch_external_detached(Path::new("corallum-no-such-exe-xyz.exe"), &[], None),
+            Err(PlatformError::Launch { .. })
+        ));
+
+        // Verify detached command actually runs to completion via a temp marker directory.
+        let marker = std::env::temp_dir().join(format!("corallum-detached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&marker);
+        platform
+            .launch_external_detached(
+                Path::new("cmd.exe"),
+                &[
+                    "/C".to_string(),
+                    "mkdir".to_string(),
+                    marker.to_string_lossy().into_owned(),
+                ],
+                Some(&std::env::temp_dir()),
+            )
+            .expect("detached cmd");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !marker.is_dir() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(marker.is_dir(), "detached command should create marker dir");
+        let _ = std::fs::remove_dir_all(&marker);
+
+        // Exercise external tool detection (every returned binary must exist).
+        let tools = platform.detect_external_tools();
+        for tool in &tools {
+            assert!(tool.program.is_file());
+        }
+        assert!(
+            !wt_candidates().is_empty()
+                || !pwsh_candidates().is_empty()
+                || !powershell_candidates().is_empty()
+        );
+        assert!(first_existing(&[PathBuf::from(r"C:\definitely-missing-xyz.exe")]).is_none());
+    }
 }

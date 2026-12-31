@@ -547,5 +547,92 @@ mod tests {
             "old1"
         );
         assert!(!dir.path().join("perf.log.3").exists());
+
+        // Zero backups deletes the active file directly.
+        fs::write(dir.path().join("zero.log"), "drop").unwrap();
+        rotate_append_backups(dir.path(), "zero", 0);
+        assert!(!dir.path().join("zero.log").exists());
+    }
+
+    #[test]
+    fn rolling_stream_opens_writes_and_rotates_in_both_modes() {
+        let dir = tempfile::tempdir().expect("temp stream dir");
+        let pid = std::process::id();
+
+        let mut append = RollingStream::open(
+            dir.path(),
+            "perf",
+            LogFileMode::Append,
+            "20261231-000000",
+            pid,
+        )
+        .expect("open append");
+        append.write_line("hello append", true);
+        append.written = MAX_LOG_BYTES;
+        append.write_line("rolled line", true);
+        assert!(dir.path().join("perf.log").is_file());
+        assert!(dir.path().join("perf.log.1").is_file());
+
+        let mut pid_stream = RollingStream::open(
+            dir.path(),
+            "corallum",
+            LogFileMode::PidFile,
+            "20261231-000000",
+            pid,
+        )
+        .expect("open pidfile");
+        pid_stream.write_line("hello pid", true);
+        pid_stream.rotate();
+        assert_eq!(pid_stream.part, 1);
+        assert!(
+            pid_stream
+                .active_path
+                .to_string_lossy()
+                .contains("-part1.log")
+        );
+
+        assert_eq!(LogLevel::Info.tag(), "INFO");
+        assert_eq!(LogLevel::Warn.tag(), "WARN");
+        assert_eq!(LogLevel::Error.tag(), "ERROR");
+    }
+
+    #[test]
+    fn logger_init_and_emit_helpers_write_perf_and_runtime_logs() {
+        static TEST_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = TEST_DIR.get_or_init(|| tempfile::tempdir().expect("static log dir"));
+
+        let perf_path = init(dir.path()).expect("init logger");
+        assert!(perf_path.is_file());
+        let active_dir = log_dir().expect("active log dir");
+        assert!(active_dir.is_dir());
+        assert_eq!(log_path(), Some(perf_path.clone()));
+        let rt_path = runtime_log_path().expect("runtime path");
+        assert!(rt_path.is_file());
+
+        log("unit", "explicit perf line");
+        log_duration("unit", "fast_op", 5, None);
+        log_duration("unit", "slow_op", 60, Some("rows=10"));
+        app_info("unit", "info event");
+        app_warn("unit", "warn event");
+        app_error("unit", "error event");
+
+        {
+            let _dropped = PerfSpan::start("unit", "dropped_span");
+        }
+        let mut with_detail = PerfSpan::start("unit", "detail_span");
+        with_detail.set_detail("k=v");
+        let elapsed = with_detail.finish();
+        assert!(elapsed >= 0.0);
+
+        let perf_text = fs::read_to_string(&perf_path).expect("read perf");
+        assert!(perf_text.contains("explicit perf line"));
+        assert!(perf_text.contains("slow_op: 60ms | rows=10"));
+        assert!(perf_text.contains("dropped_span:"));
+        assert!(perf_text.contains("detail_span:"));
+
+        let rt_text = fs::read_to_string(&rt_path).expect("read runtime");
+        assert!(rt_text.contains("[INFO] [unit] info event"));
+        assert!(rt_text.contains("[WARN] [unit] warn event"));
+        assert!(rt_text.contains("[ERROR] [unit] error event"));
     }
 }

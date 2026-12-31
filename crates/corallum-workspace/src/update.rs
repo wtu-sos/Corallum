@@ -634,4 +634,136 @@ mod tests {
         assert!(script.contains(r"SOURCE=D:\cache\extracted\corallum.exe"));
         assert!(script.contains("start \"\" \"%TARGET%\""));
     }
+
+    #[test]
+    fn update_helpers_cover_labels_errors_and_local_zip_extract() {
+        assert_eq!(UpdateChannel::Stable.label(), "Stable");
+        assert_eq!(UpdateChannel::Beta.label(), "Beta");
+        assert_eq!(UpdateChannel::Disabled.label(), "Disabled");
+        assert!(!current_platform_key().is_empty());
+
+        let manifest = sample_manifest();
+        assert!(compare_release("not-semver", UpdateChannel::Stable, &manifest, "x").is_err());
+        let mut bad_manifest = manifest.clone();
+        bad_manifest.stable.version = "bad".to_string();
+        assert!(compare_release("0.1.0", UpdateChannel::Stable, &bad_manifest, "x").is_err());
+
+        let platform = corallum_platform::default_platform();
+        let dir = tempfile::tempdir().expect("temp update dir");
+
+        // Missing local manifest & file:// scheme handling.
+        assert!(
+            fetch_manifest(
+                platform.as_ref(),
+                &dir.path().join("missing.json").display().to_string()
+            )
+            .is_err()
+        );
+        let manifest_path = dir.path().join("latest.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string(&manifest).expect("serialize"),
+        )
+        .expect("write manifest");
+        let file_url = format!(
+            "file:///{}",
+            manifest_path.display().to_string().replace('\\', "/")
+        );
+        assert_eq!(
+            fetch_manifest(platform.as_ref(), &file_url)
+                .expect("file url manifest")
+                .stable
+                .version,
+            "0.2.0"
+        );
+
+        // Unsupported URL scheme & missing source copy error.
+        let dst = dir.path().join("dl.bin");
+        assert!(
+            download_and_verify_asset(platform.as_ref(), "ftp://example.com/a", None, &dst)
+                .is_err()
+        );
+        assert!(
+            download_and_verify_asset(platform.as_ref(), "file:///no/such/file.bin", None, &dst)
+                .is_err()
+        );
+
+        // Checksum skipped when empty.
+        let src = dir.path().join("src.bin");
+        std::fs::write(&src, b"payload").expect("write src");
+        let src_url = format!("file:///{}", src.display().to_string().replace('\\', "/"));
+        download_and_verify_asset(platform.as_ref(), &src_url, Some(""), &dst)
+            .expect("download no checksum");
+        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+
+        // Missing file sha256 error.
+        assert!(compute_file_sha256(platform.as_ref(), &dir.path().join("nope.bin")).is_err());
+
+        // Missing zip extract error.
+        let extract_dir = dir.path().join("extracted");
+        assert!(
+            extract_portable_zip(
+                platform.as_ref(),
+                &dir.path().join("missing.zip"),
+                &extract_dir
+            )
+            .is_err()
+        );
+
+        #[cfg(windows)]
+        {
+            // Real portable zip round-trip containing corallum.exe.
+            let payload_dir = dir.path().join("payload");
+            std::fs::create_dir_all(&payload_dir).unwrap();
+            std::fs::write(payload_dir.join("corallum.exe"), b"MZ-fake").unwrap();
+            let zip_path = dir.path().join("portable.zip");
+            let ps = format!(
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}')",
+                payload_dir.display().to_string().replace('\'', "''"),
+                zip_path.display().to_string().replace('\'', "''")
+            );
+            let status = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .status()
+                .expect("create zip");
+            assert!(status.success());
+
+            let exe = extract_portable_zip(platform.as_ref(), &zip_path, &extract_dir)
+                .expect("extract portable zip");
+            assert_eq!(std::fs::read(&exe).unwrap(), b"MZ-fake");
+
+            // Missing corallum.exe inside zip fails cleanly.
+            let empty_dir = dir.path().join("empty_payload");
+            std::fs::create_dir_all(&empty_dir).unwrap();
+            std::fs::write(empty_dir.join("other.txt"), b"x").unwrap();
+            let bad_zip = dir.path().join("bad.zip");
+            let ps2 = format!(
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}')",
+                empty_dir.display().to_string().replace('\'', "''"),
+                bad_zip.display().to_string().replace('\'', "''")
+            );
+            assert!(
+                Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps2])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                extract_portable_zip(platform.as_ref(), &bad_zip, &dir.path().join("bad_out"))
+                    .is_err()
+            );
+
+            // Unwritable parent directory fails probe with clear error without spawning cmd.
+            let probe_err = spawn_windows_self_replace_and_relaunch(
+                platform.as_ref(),
+                99999,
+                &dir.path().join("no_such_dir").join("corallum.exe"),
+                &exe,
+                &extract_dir,
+            )
+            .expect_err("missing parent must fail probe");
+            assert!(probe_err.contains("no write permission"));
+        }
+    }
 }

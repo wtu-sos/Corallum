@@ -168,3 +168,189 @@ fn read_git_object_or_empty(runner: &CliRunner, repo_path: &Path, spec: &str) ->
         .map(|out| out.stdout.into_bytes())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corallum_platform::{ExternalToolPreset, TerminalProgram};
+    use std::process::Command;
+
+    struct MockPlatform {
+        exit_code: Option<i32>,
+        captured_args: std::sync::Mutex<Vec<Vec<String>>>,
+        captured_contents: std::sync::Mutex<Vec<Vec<Option<String>>>>,
+    }
+
+    impl MockPlatform {
+        fn new(exit_code: Option<i32>) -> Self {
+            Self {
+                exit_code,
+                captured_args: std::sync::Mutex::new(Vec::new()),
+                captured_contents: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl PlatformServices for MockPlatform {
+        fn config_dir(&self) -> PathBuf {
+            std::env::temp_dir()
+        }
+        fn cache_dir(&self) -> PathBuf {
+            std::env::temp_dir()
+        }
+        fn normalize_repo_path(&self, path: &Path) -> PathBuf {
+            path.to_path_buf()
+        }
+        fn repo_path_key(&self, path: &Path) -> String {
+            path.display().to_string()
+        }
+        fn configure_background_command(&self, _command: &mut Command) {}
+        fn reveal_in_file_manager(&self, _path: &Path) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn detect_terminal(&self) -> Option<TerminalProgram> {
+            None
+        }
+        fn open_in_terminal(&self, _dir: &Path) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn detect_external_tools(&self) -> Vec<ExternalToolPreset> {
+            Vec::new()
+        }
+        fn launch_external_detached(
+            &self,
+            _program: &Path,
+            _args: &[String],
+            _cwd: Option<&Path>,
+        ) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn run_external_wait(
+            &self,
+            _program: &Path,
+            args: &[String],
+            _cwd: Option<&Path>,
+        ) -> Result<Option<i32>, PlatformError> {
+            let contents = args
+                .iter()
+                .map(|a| std::fs::read_to_string(a).ok())
+                .collect();
+            self.captured_args.lock().unwrap().push(args.to_vec());
+            self.captured_contents.lock().unwrap().push(contents);
+            Ok(self.exit_code)
+        }
+        fn explorer_context_menu_installed(&self) -> bool {
+            false
+        }
+        fn install_explorer_context_menu(&self, _exe_path: &Path) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn uninstall_explorer_context_menu(&self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn has_conflict_markers_detects_standard_markers() {
+        assert!(has_conflict_markers("a\n<<<<<<< HEAD\nb\n"));
+        assert!(has_conflict_markers("a\n>>>>>>> branch\nb\n"));
+        assert!(!has_conflict_markers("clean file\nno markers\n"));
+    }
+
+    #[test]
+    fn launches_external_diff_and_merge_with_mock_platform() {
+        let dir = tempfile::tempdir().expect("temp repo");
+        let run_git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test User"]);
+        std::fs::write(dir.path().join("f.txt"), "base\n").expect("write");
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        let platform = MockPlatform::new(Some(0));
+
+        launch_external_diff(
+            &runner,
+            &platform,
+            dir.path(),
+            "f.txt",
+            Path::new("fake-diff"),
+            &["$LOCAL".to_string(), "$REMOTE".to_string()],
+        )
+        .expect("diff ok");
+        {
+            let args = platform.captured_args.lock().unwrap();
+            let contents = platform.captured_contents.lock().unwrap();
+            assert_eq!(args[0].len(), 2);
+            assert!(args[0][0].contains("HEAD-f.txt"));
+            assert!(
+                !Path::new(&args[0][0]).exists(),
+                "temp diff file cleaned up"
+            );
+            assert_eq!(contents[0][0].as_deref(), Some("base\n"));
+            assert_eq!(contents[0][1].as_deref(), Some("base\n"));
+        }
+
+        let clean_res = launch_external_merge(
+            &runner,
+            &platform,
+            dir.path(),
+            "f.txt",
+            Path::new("fake-merge"),
+            &[
+                "$BASE".to_string(),
+                "$LOCAL".to_string(),
+                "$REMOTE".to_string(),
+                "$MERGED".to_string(),
+            ],
+        )
+        .expect("merge ok");
+        assert_eq!(clean_res.exit_code, Some(0));
+        assert!(clean_res.conflict_markers_cleared);
+        {
+            let args = platform.captured_args.lock().unwrap();
+            assert!(args[1][0].contains("BASE-f.txt"));
+            assert!(args[1][1].contains("OURS-f.txt"));
+            assert!(args[1][2].contains("THEIRS-f.txt"));
+            assert_eq!(Path::new(&args[1][3]), dir.path().join("f.txt"));
+            assert!(
+                !Path::new(&args[1][0]).exists()
+                    && !Path::new(&args[1][1]).exists()
+                    && !Path::new(&args[1][2]).exists(),
+                "temp merge stage files must be removed after exit"
+            );
+        }
+
+        std::fs::write(dir.path().join("f.txt"), "<<<<<<< HEAD\na\n>>>>>>> b\n").expect("write");
+        let dirty_res = launch_external_merge(
+            &runner,
+            &platform,
+            dir.path(),
+            "f.txt",
+            Path::new("fake-merge"),
+            &["$MERGED".to_string()],
+        )
+        .expect("merge dirty");
+        assert!(!dirty_res.conflict_markers_cleared);
+
+        let missing_res = launch_external_merge(
+            &runner,
+            &platform,
+            dir.path(),
+            "missing.txt",
+            Path::new("fake-merge"),
+            &["$MERGED".to_string()],
+        )
+        .expect("merge missing");
+        assert!(!missing_res.conflict_markers_cleared);
+    }
+}

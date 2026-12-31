@@ -580,3 +580,147 @@ pub fn load_image_diff_pair(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_extension_and_dimension_parsers_cover_all_formats() {
+        for ext in [
+            "a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.bmp", "a.ico", "a.svg",
+        ] {
+            assert!(is_supported_image(ext), "expected supported: {ext}");
+        }
+        assert!(!is_supported_image("README.md"));
+
+        // PNG 32x16
+        let mut png = vec![0u8; 24];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&32u32.to_be_bytes());
+        png[20..24].copy_from_slice(&16u32.to_be_bytes());
+        assert_eq!(image_dimensions_from_bytes(&png), Some((32, 16)));
+
+        // GIF89a 10x20
+        let mut gif = vec![0u8; 10];
+        gif[..6].copy_from_slice(b"GIF89a");
+        gif[6..8].copy_from_slice(&10u16.to_le_bytes());
+        gif[8..10].copy_from_slice(&20u16.to_le_bytes());
+        assert_eq!(image_dimensions_from_bytes(&gif), Some((10, 20)));
+
+        // BMP 64x-48 (top-down negative height)
+        let mut bmp = vec![0u8; 26];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[18..22].copy_from_slice(&64i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-48i32).to_le_bytes());
+        assert_eq!(image_dimensions_from_bytes(&bmp), Some((64, 48)));
+
+        // JPEG SOF0 100x50
+        let jpg = vec![
+            0xFF, 0xD8, // SOI
+            0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, // APP0 skipped
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 50, 0x00, 100, 0x03, 0x01, 0x11, 0x00,
+        ];
+        assert_eq!(image_dimensions_from_bytes(&jpg), Some((100, 50)));
+
+        // WebP VP8X 128x96
+        let mut webp_x = vec![0u8; 30];
+        webp_x[..4].copy_from_slice(b"RIFF");
+        webp_x[8..16].copy_from_slice(b"WEBPVP8X");
+        webp_x[24..27].copy_from_slice(&127u32.to_le_bytes()[..3]);
+        webp_x[27..30].copy_from_slice(&95u32.to_le_bytes()[..3]);
+        assert_eq!(image_dimensions_from_bytes(&webp_x), Some((128, 96)));
+
+        // WebP VP8L 16x16
+        let mut webp_l = vec![0u8; 30];
+        webp_l[..4].copy_from_slice(b"RIFF");
+        webp_l[8..16].copy_from_slice(b"WEBPVP8L");
+        webp_l[20] = 0x2F;
+        webp_l[21] = 15; // w = 16
+        webp_l[22] = 0xC0; // top 2 bits -> h = 15 (with b2>>6 = 3)
+        webp_l[23] = 0x03; // h = 1 + (3 | (3<<2)) = 16
+        assert_eq!(image_dimensions_from_bytes(&webp_l), Some((16, 16)));
+
+        // WebP VP8 lossy 80x40
+        let mut webp = vec![0u8; 30];
+        webp[..4].copy_from_slice(b"RIFF");
+        webp[8..16].copy_from_slice(b"WEBPVP8 ");
+        webp[26..28].copy_from_slice(&80u16.to_le_bytes());
+        webp[28..30].copy_from_slice(&40u16.to_le_bytes());
+        assert_eq!(image_dimensions_from_bytes(&webp), Some((80, 40)));
+
+        assert_eq!(image_dimensions_from_bytes(b"not an image"), None);
+        assert_eq!(image_dimensions_from_bytes(b"\x89PNG\r\n\x1a\n"), None);
+        let mut zero_bmp = vec![0u8; 26];
+        zero_bmp[..2].copy_from_slice(b"BM");
+        assert_eq!(image_dimensions_from_bytes(&zero_bmp), None);
+        assert_eq!(
+            image_dimensions_from_bytes(&[
+                0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn tree_listing_search_and_blob_preview_handle_errors_and_truncation() {
+        let dir = tempfile::tempdir().expect("temp repo");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/data.txt"), "hello world\n").unwrap();
+        std::fs::write(dir.path().join("sub/bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let gix = GixRepo::discover(dir.path()).expect("open gix");
+
+        assert!(list_tree_entries(&gix, "not-an-oid", "").is_err());
+        assert!(list_tree_entries(&gix, &head, "missing-dir").is_err());
+        let sub_entries = list_tree_entries(&gix, &head, "sub").expect("sub entries");
+        assert_eq!(sub_entries.len(), 2);
+
+        // Empty search delegates to list_tree_entries.
+        let empty_q = search_tree_entries(&gix, &head, "", "  ", 10, 100).expect("empty query");
+        assert!(!empty_q.truncated);
+        assert_eq!(empty_q.entries.len(), 1);
+
+        // Truncated by max_entries and by max_results (case-insensitive query).
+        let trunc = search_tree_entries(&gix, &head, "", "data", 10, 1).expect("max_entries");
+        assert!(trunc.truncated);
+        let ci_trunc = search_tree_entries(&gix, &head, "", "SUB/", 1, 100).expect("max_results");
+        assert!(ci_trunc.truncated);
+        assert_eq!(ci_trunc.entries.len(), 1);
+
+        // Blob truncation and binary detection.
+        let text_preview = read_blob(&gix, &head, "sub/data.txt", 5).expect("read truncated");
+        assert!(text_preview.is_truncated);
+        assert!(!text_preview.is_binary);
+        assert_eq!(text_preview.as_text(), "hello");
+
+        let bin_preview = read_blob(&gix, &head, "sub/bin.dat", 64).expect("read bin");
+        assert!(bin_preview.is_binary);
+        assert!(!bin_preview.is_truncated);
+
+        assert!(read_blob(&gix, &head, "sub/missing.txt", 64).is_err());
+    }
+}

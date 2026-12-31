@@ -2925,3 +2925,115 @@ fn open_delete_branch_dialog(
             )
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_ref(name: &str) -> RefInfo {
+        RefInfo {
+            name: name.to_string(),
+            target_oid: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn sidebar_row_heights_distinguish_headers_and_items() {
+        assert_eq!(
+            SidebarRow::PinnedHeader.height(),
+            SIDEBAR_PINNED_HEADER_HEIGHT
+        );
+        assert_eq!(
+            SidebarRow::BranchesHeader { open: true }.height(),
+            SIDEBAR_HEADER_HEIGHT
+        );
+        assert_eq!(
+            SidebarRow::RemotesHeader { open: false }.height(),
+            SIDEBAR_HEADER_HEIGHT
+        );
+        assert_eq!(
+            SidebarRow::LocalFolder {
+                folder: "feat".into(),
+                folder_path: "feat".into(),
+                depth: 0,
+                collapsed: false,
+            }
+            .height(),
+            SIDEBAR_ROW_HEIGHT
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn local_and_remote_ref_trees_group_and_respect_fold_state() {
+        let refs = vec![
+            sample_ref("main"),
+            sample_ref("feat/ui/merge"),
+            sample_ref("feat/core/diff"),
+        ];
+        let tree = build_ref_tree(&refs);
+
+        let mut collapsed = HashSet::new();
+        collapsed.insert("feat/ui".to_string());
+        let mut local_rows = Vec::new();
+        flatten_local_tree(&tree, "", 0, false, &collapsed, &mut local_rows);
+        assert!(local_rows.iter().any(|r| matches!(r, SidebarRow::LocalFolder { folder_path, collapsed: true, .. } if folder_path == "feat/ui")));
+        assert!(
+            !local_rows
+                .iter()
+                .any(|r| matches!(r, SidebarRow::LocalBranch { leaf, .. } if leaf == "merge"))
+        );
+        assert!(
+            local_rows
+                .iter()
+                .any(|r| matches!(r, SidebarRow::LocalBranch { leaf, .. } if leaf == "diff"))
+        );
+
+        // While filtering, collapsed folders are auto-expanded.
+        let mut filtered_rows = Vec::new();
+        flatten_local_tree(&tree, "", 0, true, &collapsed, &mut filtered_rows);
+        assert!(
+            filtered_rows
+                .iter()
+                .any(|r| matches!(r, SidebarRow::LocalBranch { leaf, .. } if leaf == "merge"))
+        );
+
+        // Remote tree starts collapsed unless expanded or filtering.
+        let mut rem_collapsed = Vec::new();
+        flatten_remote_tree(
+            &tree,
+            "origin",
+            "",
+            0,
+            false,
+            &HashSet::new(),
+            &mut rem_collapsed,
+        );
+        assert!(rem_collapsed.iter().any(|r| matches!(
+            r,
+            SidebarRow::RemoteFolder {
+                expanded: false,
+                ..
+            }
+        )));
+        assert!(
+            !rem_collapsed
+                .iter()
+                .any(|r| matches!(r, SidebarRow::RemoteBranch { leaf, .. } if leaf == "diff"))
+        );
+
+        let mut expanded = HashSet::new();
+        expanded.insert("rem:origin/feat".to_string());
+        expanded.insert("rem:origin/feat/core".to_string());
+        let mut rem_expanded = Vec::new();
+        flatten_remote_tree(&tree, "origin", "", 0, false, &expanded, &mut rem_expanded);
+        assert!(rem_expanded.iter().any(|r| matches!(r, SidebarRow::RemoteBranch { full_name, depth: 2, .. } if full_name == "origin/feat/core/diff")));
+        let folder_order: Vec<&str> = rem_expanded
+            .iter()
+            .filter_map(|r| match r {
+                SidebarRow::RemoteFolder { folder_path, .. } => Some(folder_path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folder_order, vec!["feat", "feat/core", "feat/ui"]);
+    }
+}

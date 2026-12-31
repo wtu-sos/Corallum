@@ -1812,3 +1812,46 @@ impl RepoView {
         .detach();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str) -> StatusEntry {
+        StatusEntry {
+            path: path.to_string(),
+            orig_path: None,
+            x: ' ',
+            y: 'M',
+            is_untracked: false,
+            is_conflicted: false,
+            stage1_oid: None,
+            stage2_oid: None,
+            stage3_oid: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn change_kind_metadata_and_tree_counting_work() {
+        assert_eq!(ChangeKind::Staged.slug(), "staged");
+        assert_eq!(ChangeKind::Unstaged.slug(), "unstaged");
+        assert_eq!(ChangeKind::Untracked.slug(), "untracked");
+        assert!(ChangeKind::Staged.title().contains("Staged"));
+        assert!(ChangeKind::Unstaged.title().contains("Unstaged"));
+        assert!(ChangeKind::Untracked.title().contains("Untracked"));
+
+        let entries = vec![
+            entry("README.md"),
+            entry("crates/core/src/lib.rs"),
+            entry("crates/core/src/merge3.rs"),
+            entry("crates/ui/src/main.rs"),
+        ];
+        let tree = build_change_tree(&entries);
+        assert_eq!(tree.count(), 4);
+        assert_eq!(tree.leaves.len(), 1);
+        assert_eq!(tree.leaves[0].0, "README.md");
+        assert_eq!(tree.folders["crates"].count(), 3);
+        assert_eq!(tree.folders["crates"].folders["core"].count(), 2);
+        assert_eq!(tree.folders["crates"].folders["ui"].count(), 1);
+    }
+}

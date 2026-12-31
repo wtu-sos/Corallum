@@ -972,3 +972,151 @@ pub fn build_two_way_diff_rows(
 
     (rows, added, removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_two_way_diff_rows_covers_equal_added_removed_and_modified() {
+        let base = "keep\nold value\nremoved\n";
+        let modified = "keep\nnew value\nadded1\nadded2\n";
+        let (rows, added, removed) =
+            build_two_way_diff_rows(base, modified, MergeCompareOptions::default());
+
+        assert_eq!(added, 3);
+        assert_eq!(removed, 2);
+        assert_eq!(rows[0].kind, TwoWayRowKind::Unchanged);
+        assert_eq!(rows[1].kind, TwoWayRowKind::Modified);
+        if let (
+            AlignedCell::Line {
+                highlights: b_hl, ..
+            },
+            AlignedCell::Line {
+                highlights: m_hl, ..
+            },
+        ) = (&rows[1].base, &rows[1].modified)
+        {
+            assert!(!b_hl.is_empty());
+            assert!(!m_hl.is_empty());
+        } else {
+            panic!("expected paired modified lines");
+        }
+        assert!(rows.iter().any(|r| r.kind == TwoWayRowKind::Added));
+
+        // Pure delete case
+        let (del_rows, del_added, del_removed) =
+            build_two_way_diff_rows("a\nb\n", "", MergeCompareOptions::default());
+        assert_eq!(del_added, 0);
+        assert_eq!(del_removed, 2);
+        assert!(del_rows.iter().all(|r| r.kind == TwoWayRowKind::Removed));
+
+        // Pure insert case (missing base)
+        let (add_rows, add_added, add_removed) =
+            build_two_way_diff_rows("", "x\ny\n", MergeCompareOptions::default());
+        assert_eq!(add_added, 2);
+        assert_eq!(add_removed, 0);
+        assert!(add_rows.iter().all(|r| r.kind == TwoWayRowKind::Added));
+
+        // ignore_whitespace and ignore_eol treat formatting-only edits as unchanged.
+        let (ws_rows, ws_added, ws_removed) = build_two_way_diff_rows(
+            "a  b\r\nc\r\n",
+            "a b\nc\n",
+            MergeCompareOptions {
+                ignore_whitespace: true,
+                ignore_eol: true,
+            },
+        );
+        assert_eq!(ws_added, 0);
+        assert_eq!(ws_removed, 0);
+        assert!(ws_rows.iter().all(|r| r.kind == TwoWayRowKind::Unchanged));
+    }
+
+    #[test]
+    fn resolve_block_supports_all_resolutions_and_recompute() {
+        let mut doc = MergeDocument::from_texts(
+            "head\nbase\ntail\r\n",
+            "head\nours\ntail\r\n",
+            "head\ntheirs\ntail\r\n",
+            MergeCompareOptions::default(),
+        );
+        let conflicts = doc.conflict_block_indices();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(doc.unresolved_count(), 1);
+
+        let idx = conflicts[0];
+        doc.resolve_block(idx, BlockResolution::Ours);
+        assert_eq!(doc.unresolved_count(), 0);
+        assert!(doc.render_output().contains("ours"));
+
+        doc.resolve_block(idx, BlockResolution::Theirs);
+        assert!(doc.render_output().contains("theirs"));
+
+        doc.resolve_block(idx, BlockResolution::BothOursFirst);
+        let out_ot = doc.render_output();
+        assert!(out_ot.find("ours").unwrap() < out_ot.find("theirs").unwrap());
+
+        doc.resolve_block(idx, BlockResolution::BothTheirsFirst);
+        let out_to = doc.render_output();
+        assert!(out_to.find("theirs").unwrap() < out_to.find("ours").unwrap());
+
+        doc.recompute_lite(MergeCompareOptions {
+            ignore_eol: true,
+            ignore_whitespace: true,
+        });
+        assert!(doc.options.ignore_eol);
+        assert!(doc.options.ignore_whitespace);
+        assert_eq!(doc.unresolved_count(), 1);
+        doc.recompute(MergeCompareOptions::default());
+        assert!(!doc.options.ignore_eol);
+    }
+
+    #[test]
+    fn from_status_entry_lite_handles_binary_and_text_paths() {
+        let dir = tempfile::tempdir().expect("temp repo");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        };
+        run(&["init"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "base"]);
+        run(&["checkout", "-b", "side"]);
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 9, 9, 9]).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "side"]);
+        run(&["checkout", "-"]);
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 5, 5, 5]).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "main"]);
+        let merge_out = std::process::Command::new("git")
+            .args(["merge", "side"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git merge");
+        assert!(
+            !merge_out.status.success(),
+            "expected binary merge conflict"
+        );
+
+        let runner = crate::cli::CliRunner::new(corallum_platform::default_platform());
+        let st = crate::status::status(&runner, dir.path()).expect("status");
+        let entry = st
+            .conflicted
+            .iter()
+            .find(|e| e.path == "bin.dat")
+            .expect("conflict entry");
+        let gix = GixRepo::discover(dir.path()).expect("open gix");
+        let doc =
+            MergeDocument::from_status_entry_lite(&gix, entry, MergeCompareOptions::default())
+                .expect("load binary conflict");
+        assert!(matches!(doc.kind, ConflictKind::Binary { .. }));
+    }
+}

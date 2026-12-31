@@ -131,3 +131,97 @@ pub fn export_archive(
     ))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn archive_format_strings_match_git() {
+        assert_eq!(ArchiveFormat::Zip.git_format(), "zip");
+        assert_eq!(ArchiveFormat::Zip.extension(), "zip");
+        assert_eq!(ArchiveFormat::TarGz.git_format(), "tar.gz");
+        assert_eq!(ArchiveFormat::TarGz.extension(), "tar.gz");
+    }
+
+    #[test]
+    fn patch_series_apply_am_and_archive_cover_all_branches() {
+        let repo = tempfile::tempdir().expect("temp repo");
+        let target = tempfile::tempdir().expect("target repo");
+        let out_dir = tempfile::tempdir().expect("out dir");
+        git(repo.path(), &["init"]);
+        git(repo.path(), &["config", "user.email", "test@example.com"]);
+        git(repo.path(), &["config", "user.name", "Test User"]);
+        std::fs::write(repo.path().join("hello.txt"), "one\n").expect("write");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "init"]);
+
+        std::fs::write(repo.path().join("hello.txt"), "one\ntwo\n").expect("write2");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "second"]);
+
+        git(target.path(), &["init"]);
+        git(target.path(), &["config", "user.email", "test@example.com"]);
+        git(target.path(), &["config", "user.name", "Test User"]);
+        std::fs::write(target.path().join("hello.txt"), "one\n").expect("write");
+        git(target.path(), &["add", "."]);
+        git(target.path(), &["commit", "-m", "init"]);
+
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        let patches = format_patch(&runner, repo.path(), "HEAD", out_dir.path())
+            .expect("format-patch single");
+        assert_eq!(patches.len(), 1);
+
+        let range_patches = format_patch(&runner, repo.path(), "HEAD~1..HEAD", out_dir.path())
+            .expect("format-patch range");
+        assert_eq!(range_patches.len(), 1);
+
+        apply_patch(&runner, target.path(), &patches[0], false).expect("apply worktree");
+        assert!(
+            std::fs::read_to_string(target.path().join("hello.txt"))
+                .unwrap()
+                .contains("two")
+        );
+        git(target.path(), &["checkout", "--", "hello.txt"]);
+
+        apply_patch(&runner, target.path(), &patches[0], true).expect("apply cached");
+        git(target.path(), &["reset", "--hard", "HEAD"]);
+        am_patch(&runner, target.path(), &patches[0]).expect("am patch");
+        assert!(matches!(
+            am_continue(&runner, target.path()),
+            Err(CliError::CommandFailed { .. })
+        ));
+        assert!(matches!(
+            am_abort(&runner, target.path()),
+            Err(CliError::CommandFailed { .. })
+        ));
+
+        let zip_path = out_dir.path().join("snap.zip");
+        let tgz_path = out_dir.path().join("snap.tar.gz");
+        export_archive(&runner, repo.path(), "HEAD", ArchiveFormat::Zip, &zip_path).expect("zip");
+        export_archive(
+            &runner,
+            repo.path(),
+            "HEAD",
+            ArchiveFormat::TarGz,
+            &tgz_path,
+        )
+        .expect("tar.gz");
+        assert!(std::fs::metadata(&zip_path).unwrap().len() > 0);
+        assert!(std::fs::metadata(&tgz_path).unwrap().len() > 0);
+    }
+}

@@ -288,4 +288,79 @@ break
         assert!(serialized.contains("break\n"));
         assert!(serialized.contains("# Rebase comment preserved\n"));
     }
+
+    #[test]
+    fn parses_aliases_unknown_commands_and_builds_editor_command() {
+        assert_eq!(RebaseAction::parse("p"), Some(RebaseAction::Pick));
+        assert_eq!(RebaseAction::parse("r"), Some(RebaseAction::Reword));
+        assert_eq!(RebaseAction::parse("e"), Some(RebaseAction::Edit));
+        assert_eq!(RebaseAction::parse("s"), Some(RebaseAction::Squash));
+        assert_eq!(RebaseAction::parse("f"), Some(RebaseAction::Fixup));
+        assert_eq!(RebaseAction::parse("d"), Some(RebaseAction::Drop));
+        assert_eq!(RebaseAction::parse("x"), Some(RebaseAction::Exec));
+        assert_eq!(RebaseAction::parse("b"), Some(RebaseAction::Break));
+        assert_eq!(RebaseAction::parse("noop"), None);
+        assert_eq!(RebaseAction::COMMIT_ACTIONS.len(), 6);
+
+        let todo = RebaseTodo::parse("\n\r\nunknown foo bar\np abc1234\r\n");
+        assert_eq!(todo.items.len(), 1);
+        assert_eq!(todo.items[0].commit_id, "abc1234");
+        assert!(todo.items[0].rest.is_empty());
+        assert_eq!(todo.comments, vec!["# unknown foo bar"]);
+
+        let serialized = todo.serialize();
+        assert!(serialized.contains("pick abc1234\n"));
+        assert!(serialized.contains("# unknown foo bar\n"));
+
+        let cmd = build_editor_command(
+            Path::new(r"C:\Program Files\Corallum\corallum.exe"),
+            "127.0.0.1:9999",
+            "tok",
+            IpcEditorKind::Sequence,
+        );
+        assert!(cmd.contains("C:/Program Files/Corallum/corallum.exe"));
+        assert!(cmd.contains("--token tok"));
+
+        let dir = tempfile::tempdir().expect("temp repo");
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        assert!(matches!(
+            start_interactive_rebase(
+                &runner,
+                dir.path(),
+                &dir.path().join(".git"),
+                "",
+                false,
+                Path::new("corallum"),
+                "127.0.0.1:0",
+                "t",
+            ),
+            Err(OpsError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            start_interactive_rebase(
+                &runner,
+                dir.path(),
+                &dir.path().join(".git"),
+                "--bad",
+                true,
+                Path::new("corallum"),
+                "127.0.0.1:0",
+                "t",
+            ),
+            Err(OpsError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            start_interactive_rebase(
+                &runner,
+                dir.path(),
+                &dir.path().join(".git"),
+                "HEAD~1",
+                true,
+                Path::new("corallum"),
+                "127.0.0.1:0",
+                "t",
+            ),
+            Err(OpsError::Cli(CliError::CommandFailed { .. }))
+        ));
+    }
 }

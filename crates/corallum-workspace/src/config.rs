@@ -340,32 +340,43 @@ fn pointer_candidates(platform: &dyn corallum_platform::PlatformServices) -> Vec
     }
 }
 
-/// Resolve the active directory containing `config.toml`.
-///
-/// Uses the custom directory recorded in `config-dir.txt` when present and
-/// non-empty; otherwise defaults to the executable's directory.
-pub fn resolve_app_config_dir(platform: &dyn corallum_platform::PlatformServices) -> PathBuf {
-    for candidate in pointer_candidates(platform) {
-        if let Ok(text) = std::fs::read_to_string(&candidate) {
+fn resolve_config_dir_from(candidates: &[PathBuf], fallback: PathBuf) -> PathBuf {
+    for candidate in candidates {
+        if let Ok(text) = std::fs::read_to_string(candidate) {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 return PathBuf::from(trimmed);
             }
         }
     }
-    default_executable_config_dir(platform)
+    fallback
 }
 
-/// Return `true` when the user has overridden the default config directory.
-pub fn has_custom_config_dir(platform: &dyn corallum_platform::PlatformServices) -> bool {
-    for candidate in pointer_candidates(platform) {
-        if let Ok(text) = std::fs::read_to_string(&candidate)
+fn has_custom_config_dir_in(candidates: &[PathBuf]) -> bool {
+    for candidate in candidates {
+        if let Ok(text) = std::fs::read_to_string(candidate)
             && !text.trim().is_empty()
         {
             return true;
         }
     }
     false
+}
+
+/// Resolve the active directory containing `config.toml`.
+///
+/// Uses the custom directory recorded in `config-dir.txt` when present and
+/// non-empty; otherwise defaults to the executable's directory.
+pub fn resolve_app_config_dir(platform: &dyn corallum_platform::PlatformServices) -> PathBuf {
+    resolve_config_dir_from(
+        &pointer_candidates(platform),
+        default_executable_config_dir(platform),
+    )
+}
+
+/// Return `true` when the user has overridden the default config directory.
+pub fn has_custom_config_dir(platform: &dyn corallum_platform::PlatformServices) -> bool {
+    has_custom_config_dir_in(&pointer_candidates(platform))
 }
 
 /// Persist or clear the custom `config.toml` directory override pointer and
@@ -587,6 +598,67 @@ mod tests {
         assert_eq!(
             clamped.effective_refresh_max_concurrency(),
             MAX_REFRESH_MAX_CONCURRENCY
+        );
+    }
+
+    #[test]
+    fn cross_search_cap_log_dir_load_or_create_and_relocate_work() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let relocated_dir = tempfile::tempdir().expect("relocated dir");
+        let platform = corallum_platform::default_platform();
+
+        let mut cfg = AppConfig {
+            cross_search_per_repo_cap: 0,
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            cfg.effective_cross_search_per_repo_cap(),
+            crate::cross_search::DEFAULT_PER_REPO_MATCH_CAP
+        );
+        cfg.cross_search_per_repo_cap = 3;
+        assert_eq!(cfg.effective_cross_search_per_repo_cap(), 10);
+        cfg.cross_search_per_repo_cap = 9999;
+        assert_eq!(cfg.effective_cross_search_per_repo_cap(), 5000);
+        cfg.cross_search_per_repo_cap = 250;
+        assert_eq!(cfg.effective_cross_search_per_repo_cap(), 250);
+
+        assert_eq!(
+            cfg.resolved_log_dir(platform.as_ref()),
+            platform.cache_dir().join("logs")
+        );
+        cfg.log_dir = "  custom/logs  ".to_string();
+        assert_eq!(
+            cfg.resolved_log_dir(platform.as_ref()),
+            PathBuf::from("custom/logs")
+        );
+
+        let mut store = ConfigStore::load_or_create_default(dir.path());
+        assert!(store.file_path().is_file());
+        store.config_mut().log_dir = "D:/logs".to_string();
+        store.relocate(relocated_dir.path()).expect("relocate");
+        assert_eq!(store.file_path(), relocated_dir.path().join("config.toml"));
+        assert!(store.file_path().is_file());
+        assert_eq!(
+            ConfigStore::load(relocated_dir.path()).config().log_dir,
+            "D:/logs"
+        );
+
+        // Isolated pointer-file resolution checks (never touches host config).
+        let exe_dir = default_executable_config_dir(platform.as_ref());
+        assert!(exe_dir.is_absolute());
+        let ptr = dir.path().join(CONFIG_DIR_POINTER_FILE);
+        assert!(!has_custom_config_dir_in(std::slice::from_ref(&ptr)));
+        assert_eq!(
+            resolve_config_dir_from(std::slice::from_ref(&ptr), dir.path().to_path_buf()),
+            dir.path()
+        );
+        std::fs::write(&ptr, "   \n").unwrap();
+        assert!(!has_custom_config_dir_in(std::slice::from_ref(&ptr)));
+        std::fs::write(&ptr, "  D:/custom-cfg  \n").unwrap();
+        assert!(has_custom_config_dir_in(std::slice::from_ref(&ptr)));
+        assert_eq!(
+            resolve_config_dir_from(std::slice::from_ref(&ptr), dir.path().to_path_buf()),
+            PathBuf::from("D:/custom-cfg")
         );
     }
 }

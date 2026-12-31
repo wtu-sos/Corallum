@@ -314,5 +314,9 @@ mod tests {
                 "missing en-US translation for {key}"
             );
         }
+        assert_eq!(tr(AppLanguage::ZhCn, "中", "EN"), "中");
+        assert_eq!(tr(AppLanguage::EnUs, "中", "EN"), "EN");
+        assert_eq!(t(AppLanguage::ZhCn, "unknown.key"), "…");
+        assert_eq!(t(AppLanguage::EnUs, "unknown.key"), "…");
     }
 }

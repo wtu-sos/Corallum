@@ -500,4 +500,107 @@ mod tests {
         assert_eq!(reloaded.list()[0].id, valid.id);
         assert_eq!(reloaded.skipped_files(), &[bad_file]);
     }
+
+    #[test]
+    fn repo_and_workspace_mutation_helpers_cover_hit_and_miss_branches() {
+        let dir = tempfile::tempdir().expect("temp config");
+        let mut store = WorkspaceStore::load(dir.path());
+        let ws = store
+            .create("Alpha", Some("#112233".into()))
+            .expect("create");
+        let missing_id = Uuid::new_v4();
+
+        assert!(store.update_meta(missing_id, "X", None).is_err());
+        store
+            .update_meta(ws.id, "Beta", Some("   ".into()))
+            .expect("update meta");
+        assert_eq!(store.get(ws.id).unwrap().name, "Beta");
+        assert!(store.get(ws.id).unwrap().color.is_none());
+
+        let g = store.add_group(ws.id, "Old").expect("add group");
+        assert!(
+            store
+                .rename_group(ws.id, &g.id, "New")
+                .expect("rename group")
+        );
+        assert!(
+            !store
+                .rename_group(ws.id, "missing", "X")
+                .expect("rename miss")
+        );
+        assert_eq!(
+            store
+                .toggle_group_collapsed(ws.id, "missing")
+                .expect("toggle miss"),
+            None
+        );
+        assert!(!store.delete_group(ws.id, "missing").expect("delete miss"));
+
+        let repo_path = PathBuf::from(r"D:\repos\demo");
+        store
+            .upsert_repo(
+                ws.id,
+                RepoEntry {
+                    path: repo_path.clone(),
+                    alias: None,
+                    pinned: false,
+                    group_id: None,
+                    remote_url_hint: None,
+                    last_opened: None,
+                },
+            )
+            .expect("upsert");
+        assert_eq!(
+            store.toggle_repo_pin(ws.id, &repo_path).expect("pin"),
+            Some(true)
+        );
+        assert_eq!(
+            store
+                .toggle_repo_pin(ws.id, Path::new(r"D:\repos\missing"))
+                .expect("pin miss"),
+            None
+        );
+        assert!(
+            store
+                .update_repo_meta(
+                    ws.id,
+                    &repo_path,
+                    Some("Demo".into()),
+                    Some("  ".into()),
+                    Some("https://example.com/demo.git".into()),
+                )
+                .expect("update repo meta")
+        );
+        let reloaded_ws = WorkspaceStore::load(dir.path());
+        let saved_repo = &reloaded_ws.get(ws.id).unwrap().repos[0];
+        assert_eq!(saved_repo.alias.as_deref(), Some("Demo"));
+        assert!(saved_repo.group_id.is_none());
+        assert_eq!(
+            saved_repo.remote_url_hint.as_deref(),
+            Some("https://example.com/demo.git")
+        );
+        assert!(saved_repo.pinned);
+        assert!(
+            !store
+                .update_repo_meta(ws.id, Path::new(r"D:\repos\missing"), None, None, None,)
+                .expect("update repo miss")
+        );
+
+        assert!(!store.move_repo(ws.id, 0, 0).expect("move noop"));
+        assert!(!store.move_repo(ws.id, 0, 5).expect("move oob"));
+        assert!(store.remove_repo(ws.id, &repo_path).expect("remove repo"));
+        assert!(!store.remove_repo(ws.id, &repo_path).expect("remove miss"));
+
+        // Direct non-`workspaces` dir uses `<dir>/<id>.json`.
+        let flat = WorkspaceStore::load_from_dir(dir.path().join("flat"));
+        assert!(flat.list().is_empty());
+        let mut flat = flat;
+        let ws2 = flat.create("Flat", None).expect("flat create");
+        assert!(
+            dir.path()
+                .join("flat")
+                .join(format!("{}.json", ws2.id))
+                .is_file()
+        );
+    }
 }

@@ -642,3 +642,52 @@ impl RepoView {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn reflog_filters_noop_reset_and_classifies_all_operations() {
+        assert!(is_noop_reset_head("reset: moving to HEAD"));
+        assert!(is_noop_reset_head("  Reset: moving to head  "));
+        assert!(!is_noop_reset_head("reset: moving to HEAD~1"));
+        assert!(!is_noop_reset_head("commit: feat"));
+
+        let p = hsla(0.0, 1.0, 0.5, 1.0);
+        let s = hsla(0.3, 1.0, 0.5, 1.0);
+        let w = hsla(0.1, 1.0, 0.5, 1.0);
+        let m = hsla(0.0, 0.0, 0.5, 1.0);
+
+        assert_eq!(
+            classify_reflog_op("commit (amend): fix", p, s, w, m),
+            ("COMMIT", s)
+        );
+        let (co_tag, co_col) = classify_reflog_op("checkout: moving from main to feat", p, s, w, m);
+        assert_eq!(co_tag, "CHECKOUT");
+        assert_ne!(co_col, m);
+        assert_eq!(
+            classify_reflog_op("rebase (pick): abc", p, s, w, m),
+            ("REBASE", w)
+        );
+        assert_eq!(
+            classify_reflog_op("reset: moving to HEAD~1", p, s, w, m),
+            ("RESET", p)
+        );
+        assert_eq!(
+            classify_reflog_op("merge origin/main", p, s, w, m),
+            ("MERGE", w)
+        );
+        assert_eq!(
+            classify_reflog_op("cherry-pick: fix", p, s, w, m),
+            ("PICK", w)
+        );
+        let (pull_tag, pull_col) = classify_reflog_op("pull: Fast-forward", p, s, w, m);
+        assert_eq!(pull_tag, "PULL");
+        assert_ne!(pull_col, m);
+        assert_eq!(
+            classify_reflog_op("branch: Created from HEAD", p, s, w, m),
+            ("REF", m)
+        );
+    }
+}

@@ -478,3 +478,52 @@ impl RepoView {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn image_format_and_meta_formatting_cover_all_extensions_and_units() {
+        assert_eq!(image_format_for_path("a.PNG"), Some(ImageFormat::Png));
+        assert_eq!(image_format_for_path("a.jpg"), Some(ImageFormat::Jpeg));
+        assert_eq!(image_format_for_path("a.jpeg"), Some(ImageFormat::Jpeg));
+        assert_eq!(image_format_for_path("a.gif"), Some(ImageFormat::Gif));
+        assert_eq!(image_format_for_path("a.webp"), Some(ImageFormat::Webp));
+        assert_eq!(image_format_for_path("a.bmp"), Some(ImageFormat::Bmp));
+        assert_eq!(image_format_for_path("a.ico"), Some(ImageFormat::Ico));
+        assert_eq!(image_format_for_path("a.svg"), Some(ImageFormat::Svg));
+        assert_eq!(image_format_for_path("notes.txt"), None);
+
+        let small = ImageVersion {
+            bytes: vec![],
+            byte_len: 512,
+            dimensions: Some((16, 16)),
+        };
+        assert_eq!(
+            format_version_meta("BEFORE", &small),
+            "BEFORE  16×16 · 512 B"
+        );
+
+        let kb = ImageVersion {
+            bytes: vec![],
+            byte_len: 2048,
+            dimensions: None,
+        };
+        assert_eq!(format_version_meta("AFTER", &kb), "AFTER  2.0 KiB");
+
+        let mb = ImageVersion {
+            bytes: vec![],
+            byte_len: 2 * 1024 * 1024,
+            dimensions: Some((1920, 1080)),
+        };
+        assert_eq!(
+            format_version_meta("AFTER", &mb),
+            "AFTER  1920×1080 · 2.00 MiB"
+        );
+        let dark_bg = checkerboard_bg(true);
+        let light_bg = checkerboard_bg(false);
+        assert_ne!(dark_bg, light_bg);
+        assert!(dark_bg.l < light_bg.l);
+    }
+}

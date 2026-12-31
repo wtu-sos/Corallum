@@ -220,3 +220,78 @@ pub fn write_gitmodules(repo_path: &Path, content: &str) -> Result<(), OpsError>
     let path = repo_path.join(".gitmodules");
     std::fs::write(&path, content).map_err(|source| OpsError::Io { path, source })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn submodule_state_labels_and_gitmodules_parsing_cover_all_variants() {
+        assert_eq!(SubmoduleState::Clean.label(), "干净");
+        assert_eq!(SubmoduleState::Uninitialized.label(), "未初始化");
+        assert_eq!(SubmoduleState::Modified.label(), "指针变化");
+        assert_eq!(SubmoduleState::Conflict.label(), "冲突");
+
+        let dir = tempfile::tempdir().expect("temp repo");
+        assert!(read_gitmodules(dir.path()).expect("empty").is_empty());
+        assert!(list_submodules_from_gitmodules(dir.path()).is_empty());
+
+        let content = "\
+[submodule \"orphan\"]
+\turl = https://example.com/orphan.git
+[submodule \"b-lib\"]
+\tpath = libs/b
+\turl = https://example.com/b.git
+[submodule \"a-lib\"]
+\tpath = libs/a
+";
+        write_gitmodules(dir.path(), content).expect("write");
+        assert_eq!(read_gitmodules(dir.path()).expect("read"), content);
+
+        let preview = list_submodules_from_gitmodules(dir.path());
+        assert_eq!(preview.len(), 2);
+        assert_eq!(preview[0].path, "libs/a");
+        assert_eq!(preview[0].name, "a-lib");
+        assert_eq!(preview[0].url, None);
+        assert_eq!(preview[1].path, "libs/b");
+        assert_eq!(preview[1].url.as_deref(), Some("https://example.com/b.git"));
+
+        let url_map = parse_gitmodules_urls(content);
+        let parsed = parse_submodule_status(
+            " abc1111 libs/a\n-def2222 libs/b\n+1112222 extra\nU3334444 conflict\nx\n",
+            &url_map,
+        );
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].state, SubmoduleState::Clean);
+        assert_eq!(parsed[1].state, SubmoduleState::Uninitialized);
+        assert_eq!(parsed[2].state, SubmoduleState::Modified);
+        assert_eq!(parsed[2].name, "extra");
+        assert_eq!(parsed[3].state, SubmoduleState::Conflict);
+
+        let runner = CliRunner::new(corallum_platform::default_platform());
+        assert!(matches!(
+            submodule_update(&runner, dir.path(), Some("libs/a"), true, true),
+            Err(CliError::CommandFailed { .. })
+        ));
+        assert!(matches!(
+            submodule_sync(&runner, dir.path(), Some("libs/a")),
+            Err(CliError::CommandFailed { .. })
+        ));
+        let (_, records) = runner.recent_records(10, false);
+        let has_tail = |tail: &[&str]| {
+            records.iter().any(|r| {
+                let args: Vec<&str> = r.args.iter().map(String::as_str).collect();
+                args.ends_with(tail)
+            })
+        };
+        assert!(has_tail(&[
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "--",
+            "libs/a",
+        ]));
+        assert!(has_tail(&["submodule", "sync", "--", "libs/a"]));
+    }
+}
