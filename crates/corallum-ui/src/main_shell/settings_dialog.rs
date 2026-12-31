@@ -17,17 +17,90 @@ use super::MainShell;
 use crate::app_state::AppState;
 use crate::dialogs;
 use crate::i18n;
+use crate::widgets;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SettingsCategory {
+    #[default]
+    General,
+    Git,
+    Tools,
+    Automation,
+    System,
+}
+
+impl SettingsCategory {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Git,
+        Self::Tools,
+        Self::Automation,
+        Self::System,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Git => "git",
+            Self::Tools => "tools",
+            Self::Automation => "automation",
+            Self::System => "system",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::General => "icons/settings.svg",
+            Self::Git => "icons/git-branch.svg",
+            Self::Tools => "icons/wrench.svg",
+            Self::Automation => "icons/blocks.svg",
+            Self::System => "icons/file-text.svg",
+        }
+    }
+
+    fn label(self, lang: AppLanguage) -> &'static str {
+        match self {
+            Self::General => i18n::tr(lang, "常规", "General"),
+            Self::Git => i18n::tr(lang, "Git 与性能", "Git & Perf"),
+            Self::Tools => i18n::tr(lang, "工具与集成", "Tools"),
+            Self::Automation => i18n::tr(lang, "自动化与插件", "Automation"),
+            Self::System => i18n::tr(lang, "日志与配置", "System"),
+        }
+    }
+}
+
+fn settings_card(border: Hsla, muted: Hsla) -> Div {
+    v_flex()
+        .w_full()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border.opacity(0.6))
+        .bg(muted.opacity(0.14))
+}
 
 impl MainShell {
     pub(super) fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_dialog_at(SettingsCategory::General, window, cx);
+    }
+
+    pub(super) fn open_settings_dialog_at(
+        &mut self,
+        initial_category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let initial_lang = AppState::language(cx);
         let entity = cx.entity().clone();
+        let active_category = cx.new(|_| initial_category);
 
         window.open_dialog(cx, move |dialog, _, _| {
             let entity = entity.clone();
+            let active_category = active_category.clone();
             dialog
                 .title(i18n::t(initial_lang, "settings.title"))
-                .width(px(580.))
+                .width(px(740.))
                 .content(move |content, _, cx| {
                     // Always read live state inside `content` so every toggle
                     // updates immediately in place without closing the dialog.
@@ -40,73 +113,81 @@ impl MainShell {
                             state.config.file_path().to_path_buf(),
                         )
                     };
+                    let category = *active_category.read(cx);
                     let lang = cfg.language;
+                    let border = cx.theme().border;
+                    let primary = cx.theme().primary;
                     let muted = cx.theme().muted;
                     let muted_fg = cx.theme().muted_foreground;
+                    let fg = cx.theme().foreground;
                     let danger = cx.theme().danger;
 
                     let mut col = v_flex().gap_3().w_full().pr_2();
 
-                    // Language section
-                    let e_zh = entity.clone();
-                    let e_en = entity.clone();
-                    col = col.child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(i18n::t(lang, "settings.language")),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        if cfg.language == AppLanguage::ZhCn {
-                                            Button::new("set-lang-zh").primary()
-                                        } else {
-                                            Button::new("set-lang-zh").outline()
-                                        }
-                                        .label("简体中文 (zh-CN)")
-                                        .tooltip("将界面语言切换为简体中文")
-                                        .on_click(move |_, window, cx| {
-                                            let state = cx.global_mut::<AppState>();
-                                            state.config.config_mut().language = AppLanguage::ZhCn;
-                                            let _ = state.config.save();
-                                            e_zh.update(cx, |_, cx| cx.notify());
-                                            window.refresh();
-                                        }),
-                                    )
-                                    .child(
-                                        if cfg.language == AppLanguage::EnUs {
-                                            Button::new("set-lang-en").primary()
-                                        } else {
-                                            Button::new("set-lang-en").outline()
-                                        }
-                                        .label("English (en-US)")
-                                        .tooltip("Switch interface language to English")
-                                        .on_click(move |_, window, cx| {
-                                            let state = cx.global_mut::<AppState>();
-                                            state.config.config_mut().language = AppLanguage::EnUs;
-                                            let _ = state.config.save();
-                                            e_en.update(cx, |_, cx| cx.notify());
-                                            window.refresh();
-                                        }),
-                                    ),
-                            ),
-                    );
+                    // ---- General: Language ----
+                    if category == SettingsCategory::General {
+                        let e_zh = entity.clone();
+                        let e_en = entity.clone();
+                        col = col.child(
+                            settings_card(border, muted)
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::t(lang, "settings.language")),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            if cfg.language == AppLanguage::ZhCn {
+                                                Button::new("set-lang-zh").primary()
+                                            } else {
+                                                Button::new("set-lang-zh").outline()
+                                            }
+                                            .compact()
+                                            .label("简体中文 (zh-CN)")
+                                            .tooltip("将界面语言切换为简体中文")
+                                            .on_click(move |_, window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().language =
+                                                    AppLanguage::ZhCn;
+                                                let _ = state.config.save();
+                                                e_zh.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            }),
+                                        )
+                                        .child(
+                                            if cfg.language == AppLanguage::EnUs {
+                                                Button::new("set-lang-en").primary()
+                                            } else {
+                                                Button::new("set-lang-en").outline()
+                                            }
+                                            .compact()
+                                            .label("English (en-US)")
+                                            .tooltip("Switch interface language to English")
+                                            .on_click(move |_, window, cx| {
+                                                let state = cx.global_mut::<AppState>();
+                                                state.config.config_mut().language =
+                                                    AppLanguage::EnUs;
+                                                let _ = state.config.save();
+                                                e_en.update(cx, |_, cx| cx.notify());
+                                                window.refresh();
+                                            }),
+                                        ),
+                                ),
+                        );
+                    }
 
-                    // Theme color preset section (Default neutral vs Swiss Coral + plugin theme)
-                    {
+                    // ---- General: Theme color preset (Default neutral vs Swiss Coral + plugin theme) ----
+                    if category == SettingsCategory::General {
                         let preset = cfg.theme_preset;
                         let active_plugin_theme = crate::ui_kit::active_plugin_style_name(cx);
                         let e_def = entity.clone();
                         let e_sw = entity.clone();
                         let e_rst = entity.clone();
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     h_flex()
                                         .gap_2()
@@ -198,8 +279,8 @@ impl MainShell {
                         );
                     }
 
-                    // Git status untracked file scan mode (default: -uall)
-                    {
+                    // ---- Git & Performance: Status scan mode ----
+                    if category == SettingsCategory::Git {
                         let mode = cfg.status_untracked_mode;
                         let mut mode_row = h_flex().gap_1().flex_wrap().items_center();
                         for (val, id_sfx, zh, en) in [
@@ -256,8 +337,7 @@ impl MainShell {
                             );
                         }
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -277,8 +357,8 @@ impl MainShell {
                         );
                     }
 
-                    // Full-refresh global concurrency limit (default: 2 repositories)
-                    {
+                    // ---- Git & Performance: Full-refresh global concurrency limit ----
+                    if category == SettingsCategory::Git {
                         let max_refresh = cfg.effective_refresh_max_concurrency();
                         let mut refresh_row = h_flex().gap_1().flex_wrap().items_center();
                         for n in [1usize, 2, 3, 4] {
@@ -313,8 +393,7 @@ impl MainShell {
                             );
                         }
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -334,8 +413,8 @@ impl MainShell {
                         );
                     }
 
-                    // Git pull --autostash option (default: enabled)
-                    {
+                    // ---- Git & Performance: Git pull --autostash option ----
+                    if category == SettingsCategory::Git {
                         let autostash = cfg.pull_autostash;
                         let mut pull_row = h_flex().gap_1().flex_wrap().items_center();
                         for (val, id_sfx, zh, en) in [
@@ -371,8 +450,7 @@ impl MainShell {
                             );
                         }
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -392,8 +470,9 @@ impl MainShell {
                         );
                     }
 
-                    // External Diff / Merge tools (Built-in/None + detected presets + Custom picker + Re-detect)
-                    let diff_setting = cfg.external_diff_tool.clone();
+                    // ---- Tools: External Diff / Merge tools ----
+                    if category == SettingsCategory::Tools {
+                        let diff_setting = cfg.external_diff_tool.clone();
                     let diff_is_none = diff_setting.preset_id == "none";
                     let diff_is_custom =
                         !diff_is_none && !diff_setting.program.trim().is_empty();
@@ -643,8 +722,7 @@ impl MainShell {
                     let e_redetect = entity.clone();
                     col = col
                         .child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     h_flex()
                                         .w_full()
@@ -683,8 +761,7 @@ impl MainShell {
                                 }),
                         )
                         .child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -702,9 +779,11 @@ impl MainShell {
                                     )
                                 }),
                         );
+                    }
 
-                    // Custom scripts
-                    let mut scripts_col = v_flex().gap_1();
+                    // ---- Automation: Custom scripts ----
+                    if category == SettingsCategory::Automation {
+                        let mut scripts_col = v_flex().gap_1();
                     for script in &cfg.custom_scripts {
                         let sid = script.id.clone();
                         let e_del = entity.clone();
@@ -758,8 +837,7 @@ impl MainShell {
                     }
                     let e_add = entity.clone();
                     col = col.child(
-                        v_flex()
-                            .gap_1()
+                        settings_card(border, muted)
                             .child(
                                 h_flex()
                                     .w_full()
@@ -828,8 +906,10 @@ impl MainShell {
                                                         let e_reopen = e_inner.clone();
                                                         window.defer(cx, move |window, cx| {
                                                             e_reopen.update(cx, |shell, cx| {
-                                                                shell.open_settings_dialog(
-                                                                    window, cx,
+                                                                shell.open_settings_dialog_at(
+                                                                    SettingsCategory::Automation,
+                                                                    window,
+                                                                    cx,
                                                                 );
                                                                 cx.notify();
                                                             });
@@ -841,15 +921,15 @@ impl MainShell {
                             )
                             .child(scripts_col),
                     );
+                    }
 
-                    // Windows Explorer context menu integration (HKCU, zero elevation)
+                    // ---- Tools: Windows Explorer context menu integration (HKCU, zero elevation) ----
                     #[cfg(windows)]
-                    {
+                    if category == SettingsCategory::Tools {
                         let installed = AppState::platform(cx).explorer_context_menu_installed();
                         let e_exp = entity.clone();
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -922,15 +1002,15 @@ impl MainShell {
                         );
                     }
 
-                    // Plugin Manager section (use `try_lock` so UI rendering never blocks).
-                    {
+                    // ---- Automation: Plugin Manager ----
+                    if category == SettingsCategory::Automation {
                         let plugins_snapshot = AppState::plugin_host(cx)
                             .try_lock()
                             .map(|h| (h.plugins().to_vec(), h.plugins_dir().to_path_buf()))
                             .unwrap_or_default();
                         let e_reload = entity.clone();
                         let pdir_open = plugins_snapshot.1.clone();
-                        let mut p_col = v_flex().gap_1();
+                        let mut p_col = settings_card(border, muted);
                         p_col = p_col.child(
                             h_flex()
                                 .w_full()
@@ -1092,8 +1172,8 @@ impl MainShell {
                         col = col.child(p_col);
                     }
 
-                    // Update Channel & Manual Check
-                    {
+                    // ---- General: Update Channel & Manual Check ----
+                    if category == SettingsCategory::General {
                         let ch = cfg.update_channel;
                         let e_s = entity.clone();
                         let e_b = entity.clone();
@@ -1137,8 +1217,7 @@ impl MainShell {
                                 }),
                         );
                         col = col.child(
-                            v_flex()
-                                .gap_1()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -1156,12 +1235,12 @@ impl MainShell {
                         );
                     }
 
-                    // Pre-Commit Hooks section
-                    {
+                    // ---- Automation: Pre-Commit Hooks ----
+                    if category == SettingsCategory::Automation {
                         let hooks = cfg.pre_commit_hooks.clone();
                         let conc = cfg.pre_commit_max_concurrency.max(1);
                         let e_add_h = entity.clone();
-                        let mut h_col = v_flex().gap_1();
+                        let mut h_col = settings_card(border, muted);
                         let mut h_header = h_flex()
                             .w_full()
                             .items_center()
@@ -1303,9 +1382,8 @@ impl MainShell {
                         col = col.child(h_col);
                     }
 
-                    // Show any Explorer / settings error banner inline.
-                    // Logging directory and file rotation mode (100 MiB roll)
-                    {
+                    // ---- System: Logging directory and file rotation mode (100 MiB roll) ----
+                    if category == SettingsCategory::System {
                         let (log_dir_cfg, log_mode) = {
                             let cfg = AppState::get(cx).config.config();
                             (cfg.log_dir.clone(), cfg.log_mode)
@@ -1327,8 +1405,7 @@ impl MainShell {
                         let init_dir = log_dir_cfg.clone();
 
                         col = col.child(
-                            v_flex()
-                                .gap_1p5()
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -1509,8 +1586,8 @@ impl MainShell {
                         col = col.child(div().text_xs().text_color(danger).child(err));
                     }
 
-                    // Separate Config File section (defaults next to executable).
-                    {
+                    // ---- System: Config File (defaults next to executable) ----
+                    if category == SettingsCategory::System {
                         let has_custom_cfg =
                             corallum_workspace::has_custom_config_dir(&*AppState::platform(cx));
                         let cfg_dir_current = config_path
@@ -1527,12 +1604,7 @@ impl MainShell {
                         let e_cfg_reset = entity.clone();
 
                         col = col.child(
-                            v_flex()
-                                .w_full()
-                                .pt_2()
-                                .gap_1p5()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
+                            settings_card(border, muted)
                                 .child(
                                     div()
                                         .text_sm()
@@ -1673,13 +1745,83 @@ impl MainShell {
                         );
                     }
 
+                    let mut nav = v_flex()
+                        .w(px(152.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .pr_3()
+                        .gap_1()
+                        .border_r_1()
+                        .border_color(border.opacity(0.6));
+                    for cat in SettingsCategory::ALL {
+                        let is_active = cat == category;
+                        let cat_entity = active_category.clone();
+                        let e_nav = entity.clone();
+                        nav = nav.child(
+                            h_flex()
+                                .id(ElementId::from(format!("settings-nav-{}", cat.id())))
+                                .relative()
+                                .w_full()
+                                .px_2p5()
+                                .py_1p5()
+                                .gap_2()
+                                .rounded_md()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_active { primary } else { fg })
+                                .when(is_active, |el| el.bg(primary.opacity(0.10)))
+                                .when(!is_active, |el| el.hover(|s| s.bg(muted.opacity(0.5))))
+                                .when(is_active, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_1()
+                                            .bottom_1()
+                                            .w(px(2.))
+                                            .rounded_full()
+                                            .bg(primary),
+                                    )
+                                })
+                                .child(
+                                    widgets::btn_icon(cat.icon())
+                                        .size(px(13.))
+                                        .text_color(if is_active { primary } else { muted_fg }),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(cat.label(lang)))
+                                .on_click(move |_, window, cx| {
+                                    cat_entity.update(cx, |c, cx| {
+                                        *c = cat;
+                                        cx.notify();
+                                    });
+                                    e_nav.update(cx, |_, cx| cx.notify());
+                                    window.refresh();
+                                }),
+                        );
+                    }
+
                     content.child(
-                        div()
-                            .id("settings-dialog-scroll")
+                        h_flex()
                             .w_full()
-                            .max_h(px(520.))
-                            .overflow_y_scrollbar()
-                            .child(col),
+                            .h(px(460.))
+                            .gap_3()
+                            .items_start()
+                            .child(nav)
+                            .child(
+                                div()
+                                    .id("settings-dialog-scroll")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_y_scrollbar()
+                                    .child(col),
+                            ),
                     )
                 })
                 .footer(
@@ -1965,7 +2107,11 @@ impl MainShell {
                                     window.close_dialog(cx);
                                     window.defer(cx, move |window, cx| {
                                         sh.update(cx, |shell, cx| {
-                                            shell.open_settings_dialog(window, cx);
+                                            shell.open_settings_dialog_at(
+                                                SettingsCategory::Automation,
+                                                window,
+                                                cx,
+                                            );
                                         });
                                     });
                                 }),
@@ -2044,7 +2190,11 @@ impl MainShell {
                                     window.close_dialog(cx);
                                     window.defer(cx, move |window, cx| {
                                         sh.update(cx, |shell, cx| {
-                                            shell.open_settings_dialog(window, cx);
+                                            shell.open_settings_dialog_at(
+                                                SettingsCategory::Automation,
+                                                window,
+                                                cx,
+                                            );
                                             cx.notify();
                                         });
                                     });
@@ -2053,5 +2203,25 @@ impl MainShell {
                         .into_any_element(),
                 )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::SettingsCategory;
+    use corallum_workspace::AppLanguage;
+
+    #[::core::prelude::v1::test]
+    fn settings_categories_have_unique_ids_and_localized_labels() {
+        let mut ids = HashSet::new();
+        for cat in SettingsCategory::ALL {
+            assert!(ids.insert(cat.id()), "duplicate category id: {}", cat.id());
+            assert!(cat.icon().ends_with(".svg"));
+            assert!(!cat.label(AppLanguage::ZhCn).is_empty());
+            assert!(!cat.label(AppLanguage::EnUs).is_empty());
+        }
+        assert_eq!(ids.len(), SettingsCategory::ALL.len());
     }
 }
