@@ -22,7 +22,8 @@ Type=Application
 Categories=Development;RevisionControl;
 EOF
 
-TAR="${OUT_DIR}/corallum-${VERSION}-x86_64-linux.tar.gz"
+TAR_NAME="corallum-${VERSION}-x86_64-linux.tar.gz"
+TAR="${OUT_DIR}/${TAR_NAME}"
 tar -czf "${TAR}" -C "${OUT_DIR}" "corallum-${VERSION}-x86_64-linux"
-sha256sum "${TAR}" > "${TAR}.sha256"
+(cd "${OUT_DIR}" && sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256")
 echo "Built ${TAR}"

@@ -7,12 +7,15 @@ use gpui_kit::*;
 /// Razor-sharp Swiss status chip (0px corners, crisp compact typography).
 pub fn chip(label: impl Into<String>, bg: Hsla, fg: Hsla) -> AnyElement {
     div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px_1p5()
         .py_0p5()
         .rounded_none()
         .bg(bg)
         .text_color(fg)
         .text_xs()
+        .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .child(label.into())
         .into_any_element()
@@ -21,6 +24,8 @@ pub fn chip(label: impl Into<String>, bg: Hsla, fg: Hsla) -> AnyElement {
 /// Outlined Swiss hairline badge (transparent or subtle fill with 1px border).
 pub fn outline_chip(label: impl Into<String>, border: Hsla, fg: Hsla) -> AnyElement {
     div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px_1p5()
         .py_0p5()
         .rounded_none()
@@ -28,6 +33,7 @@ pub fn outline_chip(label: impl Into<String>, border: Hsla, fg: Hsla) -> AnyElem
         .border_color(border)
         .text_color(fg)
         .text_xs()
+        .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .child(label.into())
         .into_any_element()

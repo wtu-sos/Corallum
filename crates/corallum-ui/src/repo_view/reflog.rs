@@ -319,6 +319,8 @@ impl RepoView {
                     .h(px(30.))
                     .px_2()
                     .gap_2()
+                    .items_center()
+                    .overflow_hidden()
                     .rounded_none()
                     .border_b_1()
                     .border_color(border.opacity(0.45))
@@ -579,6 +581,7 @@ impl RepoView {
                         div()
                             .w(px(72.))
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .font_family(mono.clone())
                             .text_xs()
                             .font_weight(if is_exact_selected {
@@ -594,15 +597,17 @@ impl RepoView {
                             .child(entry.short_oid),
                     )
                     .child(
-                        div()
-                            .w(px(62.))
+                        h_flex()
+                            .w(px(86.))
                             .flex_shrink_0()
+                            .items_center()
                             .child(widgets::outline_chip(op_tag, op_color, op_color)),
                     )
                     .child(
                         div()
-                            .w(px(68.))
+                            .w(px(78.))
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .text_color(muted_fg)
                             .child(selector),

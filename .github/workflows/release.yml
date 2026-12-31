@@ -38,15 +38,15 @@ jobs:
   build:
     needs: validate
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          # Re-enable macOS / Linux runners once verified on GitHub Actions:
-          # - os: macos-latest
-          #   target: aarch64-apple-darwin
-          # - os: ubuntu-latest
-          #   target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -65,9 +65,11 @@ jobs:
             libxcb-xkb-dev \
             libxcb-render0-dev \
             libxcb-randr0-dev \
+            libxcb-util-dev \
             libfontconfig1-dev \
             libfreetype6-dev \
             libvulkan-dev \
+            libssl-dev \
             pkg-config
       - name: Run tests
         run: cargo test --workspace
@@ -126,6 +128,9 @@ jobs:
           for f in artifacts/*.sha256; do
             cat "$f" >> artifacts/SHA256SUMS.txt
           done
+          if [ -f artifacts/SHA256SUMS.txt ]; then
+            sort -u -o artifacts/SHA256SUMS.txt artifacts/SHA256SUMS.txt
+          fi
       - name: List release assets
         run: ls -la artifacts
       - uses: softprops/action-gh-release@v2

@@ -82,6 +82,94 @@ impl<'a> ChangeTreeNode<'a> {
                 .map(ChangeTreeNode::count)
                 .sum::<usize>()
     }
+
+    fn collect_entries(&self, out: &mut Vec<&'a StatusEntry>) {
+        for (_, entry) in &self.leaves {
+            out.push(entry);
+        }
+        for child in self.folders.values() {
+            child.collect_entries(out);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchConflictAction {
+    Ours,
+    Theirs,
+    AcceptDeleteOnly,
+    MarkResolved,
+}
+
+fn is_delete_conflict_code(code: &str) -> bool {
+    matches!(code, "UD" | "DU" | "DD")
+}
+
+/// Determine `(path, code)` pairs targeted by a folder-level batch conflict action.
+fn batch_conflict_targets(
+    entries: &[&StatusEntry],
+    action: BatchConflictAction,
+) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let code = entry.code();
+            if action == BatchConflictAction::AcceptDeleteOnly && !is_delete_conflict_code(&code) {
+                return None;
+            }
+            Some((entry.path.clone(), code))
+        })
+        .collect()
+}
+
+/// Execute a batch conflict resolution strategy across `(path, code)` targets.
+///
+/// For `Ours` / `Theirs`, delete-side conflicts (`DU`/`DD` for Ours, `UD`/`DD`
+/// for Theirs) are cleanly removed with `git rm -f` instead of failing on
+/// `git checkout --ours/--theirs`.
+fn execute_batch_conflict_action(
+    runner: &corallum_core::cli::CliRunner,
+    root: &Path,
+    targets: &[(String, String)],
+    action: BatchConflictAction,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (path, code) in targets {
+        let result = match action {
+            BatchConflictAction::Ours => {
+                if matches!(code.as_str(), "DU" | "DD") {
+                    advanced_ops::accept_delete(runner, root, path).map_err(|e| e.to_string())
+                } else {
+                    advanced_ops::checkout_ours(runner, root, path)
+                        .and_then(|()| advanced_ops::mark_resolved(runner, root, path))
+                        .map_err(|e| e.to_string())
+                }
+            }
+            BatchConflictAction::Theirs => {
+                if matches!(code.as_str(), "UD" | "DD") {
+                    advanced_ops::accept_delete(runner, root, path).map_err(|e| e.to_string())
+                } else {
+                    advanced_ops::checkout_theirs(runner, root, path)
+                        .and_then(|()| advanced_ops::mark_resolved(runner, root, path))
+                        .map_err(|e| e.to_string())
+                }
+            }
+            BatchConflictAction::AcceptDeleteOnly => {
+                advanced_ops::accept_delete(runner, root, path).map_err(|e| e.to_string())
+            }
+            BatchConflictAction::MarkResolved => {
+                advanced_ops::mark_resolved(runner, root, path).map_err(|e| e.to_string())
+            }
+        };
+        if let Err(err) = result {
+            errors.push(format!("{path}: {err}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 fn build_change_tree<'a>(entries: &'a [StatusEntry]) -> ChangeTreeNode<'a> {
@@ -579,6 +667,25 @@ impl RepoView {
             let collapsed = collapsed_folders.contains(&folder_key);
             let fk_click = folder_key.clone();
             let count = child.count();
+            let mut sub_entries = Vec::with_capacity(count);
+            child.collect_entries(&mut sub_entries);
+            let all_targets: Vec<(String, String)> =
+                batch_conflict_targets(&sub_entries, BatchConflictAction::Ours);
+            let delete_targets: Vec<(String, String)> =
+                batch_conflict_targets(&sub_entries, BatchConflictAction::AcceptDeleteOnly);
+            let delete_count = delete_targets.len();
+            let ours_rm_count = all_targets
+                .iter()
+                .filter(|(_, code)| matches!(code.as_str(), "DU" | "DD"))
+                .count();
+            let theirs_rm_count = all_targets
+                .iter()
+                .filter(|(_, code)| matches!(code.as_str(), "UD" | "DD"))
+                .count();
+            let entity = cx.entity();
+            let repo_root = self.repo.read(cx).root.clone();
+            let folder_rel_ctx = folder_path.clone();
+            let folder_full_ctx = repo_root.join(&folder_path);
             out.push(
                 h_flex()
                     .id(ElementId::from(format!(
@@ -601,6 +708,281 @@ impl RepoView {
                         }
                         cx.notify();
                     }))
+                    .context_menu(move |menu, _window, _cx| {
+                        let e_ours = entity.clone();
+                        let e_theirs = entity.clone();
+                        let e_del = entity.clone();
+                        let e_res = entity.clone();
+                        let e_reveal = entity.clone();
+                        let t_ours = all_targets.clone();
+                        let t_theirs = all_targets.clone();
+                        let t_del = delete_targets.clone();
+                        let t_res = all_targets.clone();
+                        let fp_ours = folder_rel_ctx.clone();
+                        let fp_theirs = folder_rel_ctx.clone();
+                        let fp_del = folder_rel_ctx.clone();
+                        let fp_res = folder_rel_ctx.clone();
+                        let fp_copy = folder_rel_ctx.clone();
+                        let full_reveal = folder_full_ctx.clone();
+
+                        let mut menu = menu
+                            .item(
+                                PopupMenuItem::new(match lang {
+                                    corallum_workspace::AppLanguage::ZhCn => {
+                                        format!("全部使用本地 (Ours) — {count}")
+                                    }
+                                    corallum_workspace::AppLanguage::EnUs => {
+                                        format!("Use Ours for All ({count})")
+                                    }
+                                })
+                                .on_click(move |_, window, cx| {
+                                    let entity = e_ours.clone();
+                                    let targets = t_ours.clone();
+                                    let mut body = match lang {
+                                        corallum_workspace::AppLanguage::ZhCn => format!(
+                                            "确定将目录 `{fp_ours}` 下的 {count} 个冲突文件全部使用本地版本 (Ours) 并标记已解决吗？"
+                                        ),
+                                        corallum_workspace::AppLanguage::EnUs => format!(
+                                            "Resolve all {count} conflicted file(s) under `{fp_ours}` using Ours?"
+                                        ),
+                                    };
+                                    if ours_rm_count > 0 {
+                                        body.push_str(&match lang {
+                                            corallum_workspace::AppLanguage::ZhCn => format!(
+                                                "\n（其中 {ours_rm_count} 个 DU/DD 删除冲突将执行 git rm）"
+                                            ),
+                                            corallum_workspace::AppLanguage::EnUs => format!(
+                                                "\n({ours_rm_count} DU/DD conflict(s) will be removed via git rm)"
+                                            ),
+                                        });
+                                    }
+                                    dialogs::confirm_dialog(
+                                        window,
+                                        cx,
+                                        crate::i18n::tr(
+                                            lang,
+                                            "批量使用本地 (Ours)",
+                                            "Batch Use Ours",
+                                        ),
+                                        body,
+                                        crate::i18n::tr(lang, "全部使用 Ours", "Use Ours"),
+                                        false,
+                                        move |_, _, cx| {
+                                            let targets = targets.clone();
+                                            entity.update(cx, |this, cx| {
+                                                this.run_simple_op_scoped(
+                                                    "批量采纳 Ours",
+                                                    RefreshScope::STATUS
+                                                        | RefreshScope::OPERATION_STATE,
+                                                    cx,
+                                                    move |runner, root| {
+                                                        execute_batch_conflict_action(
+                                                            &runner,
+                                                            &root,
+                                                            &targets,
+                                                            BatchConflictAction::Ours,
+                                                        )
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                }),
+                            )
+                            .item(
+                                PopupMenuItem::new(match lang {
+                                    corallum_workspace::AppLanguage::ZhCn => {
+                                        format!("全部使用对方 (Theirs) — {count}")
+                                    }
+                                    corallum_workspace::AppLanguage::EnUs => {
+                                        format!("Use Theirs for All ({count})")
+                                    }
+                                })
+                                .on_click(move |_, window, cx| {
+                                    let entity = e_theirs.clone();
+                                    let targets = t_theirs.clone();
+                                    let mut body = match lang {
+                                        corallum_workspace::AppLanguage::ZhCn => format!(
+                                            "确定将目录 `{fp_theirs}` 下的 {count} 个冲突文件全部使用对方版本 (Theirs) 并标记已解决吗？"
+                                        ),
+                                        corallum_workspace::AppLanguage::EnUs => format!(
+                                            "Resolve all {count} conflicted file(s) under `{fp_theirs}` using Theirs?"
+                                        ),
+                                    };
+                                    if theirs_rm_count > 0 {
+                                        body.push_str(&match lang {
+                                            corallum_workspace::AppLanguage::ZhCn => format!(
+                                                "\n（其中 {theirs_rm_count} 个 UD/DD 删除冲突将执行 git rm）"
+                                            ),
+                                            corallum_workspace::AppLanguage::EnUs => format!(
+                                                "\n({theirs_rm_count} UD/DD conflict(s) will be removed via git rm)"
+                                            ),
+                                        });
+                                    }
+                                    dialogs::confirm_dialog(
+                                        window,
+                                        cx,
+                                        crate::i18n::tr(
+                                            lang,
+                                            "批量使用对方 (Theirs)",
+                                            "Batch Use Theirs",
+                                        ),
+                                        body,
+                                        crate::i18n::tr(lang, "全部使用 Theirs", "Use Theirs"),
+                                        false,
+                                        move |_, _, cx| {
+                                            let targets = targets.clone();
+                                            entity.update(cx, |this, cx| {
+                                                this.run_simple_op_scoped(
+                                                    "批量采纳 Theirs",
+                                                    RefreshScope::STATUS
+                                                        | RefreshScope::OPERATION_STATE,
+                                                    cx,
+                                                    move |runner, root| {
+                                                        execute_batch_conflict_action(
+                                                            &runner,
+                                                            &root,
+                                                            &targets,
+                                                            BatchConflictAction::Theirs,
+                                                        )
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                }),
+                            );
+                        if delete_count > 0 {
+                            menu = menu.item(
+                                PopupMenuItem::new(match lang {
+                                    corallum_workspace::AppLanguage::ZhCn => {
+                                        format!("全部接受删除 (仅 UD/DU · {delete_count})")
+                                    }
+                                    corallum_workspace::AppLanguage::EnUs => {
+                                        format!("Accept Delete (UD/DU only · {delete_count})")
+                                    }
+                                })
+                                .on_click(move |_, window, cx| {
+                                    let entity = e_del.clone();
+                                    let targets = t_del.clone();
+                                    dialogs::confirm_dialog(
+                                        window,
+                                        cx,
+                                        crate::i18n::tr(
+                                            lang,
+                                            "批量接受删除",
+                                            "Batch Accept Delete",
+                                        ),
+                                        match lang {
+                                            corallum_workspace::AppLanguage::ZhCn => format!(
+                                                "确定对目录 `{fp_del}` 下的 {delete_count} 个删除冲突（UD/DU/DD）执行 git rm 吗？\n不会影响其他内容冲突（UU/AA）文件。"
+                                            ),
+                                            corallum_workspace::AppLanguage::EnUs => format!(
+                                                "Remove {delete_count} delete conflict(s) (UD/DU/DD) under `{fp_del}` via git rm?\nContent conflicts (UU/AA) will not be touched."
+                                            ),
+                                        },
+                                        crate::i18n::tr(lang, "接受删除", "Accept Delete"),
+                                        true,
+                                        move |_, _, cx| {
+                                            let targets = targets.clone();
+                                            entity.update(cx, |this, cx| {
+                                                this.run_simple_op_scoped(
+                                                    "批量接受删除",
+                                                    RefreshScope::STATUS
+                                                        | RefreshScope::OPERATION_STATE,
+                                                    cx,
+                                                    move |runner, root| {
+                                                        execute_batch_conflict_action(
+                                                            &runner,
+                                                            &root,
+                                                            &targets,
+                                                            BatchConflictAction::AcceptDeleteOnly,
+                                                        )
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                }),
+                            );
+                        }
+                        menu.item(
+                            PopupMenuItem::new(match lang {
+                                corallum_workspace::AppLanguage::ZhCn => {
+                                    format!("全部标记已解决 — {count}")
+                                }
+                                corallum_workspace::AppLanguage::EnUs => {
+                                    format!("Mark All Resolved ({count})")
+                                }
+                            })
+                            .on_click(move |_, window, cx| {
+                                let entity = e_res.clone();
+                                let targets = t_res.clone();
+                                dialogs::confirm_dialog(
+                                    window,
+                                    cx,
+                                    crate::i18n::tr(
+                                        lang,
+                                        "批量标记已解决",
+                                        "Batch Mark Resolved",
+                                    ),
+                                    match lang {
+                                        corallum_workspace::AppLanguage::ZhCn => format!(
+                                            "确定将目录 `{fp_res}` 下的 {count} 个冲突文件全部执行 git add 标记为已解决吗？"
+                                        ),
+                                        corallum_workspace::AppLanguage::EnUs => format!(
+                                            "Run git add on all {count} conflicted file(s) under `{fp_res}`?"
+                                        ),
+                                    },
+                                    crate::i18n::tr(lang, "标记已解决", "Mark Resolved"),
+                                    false,
+                                    move |_, _, cx| {
+                                        let targets = targets.clone();
+                                        entity.update(cx, |this, cx| {
+                                            this.run_simple_op_scoped(
+                                                "批量标记已解决",
+                                                RefreshScope::STATUS
+                                                    | RefreshScope::OPERATION_STATE,
+                                                cx,
+                                                move |runner, root| {
+                                                    execute_batch_conflict_action(
+                                                        &runner,
+                                                        &root,
+                                                        &targets,
+                                                        BatchConflictAction::MarkResolved,
+                                                    )
+                                                },
+                                            );
+                                        });
+                                    },
+                                );
+                            }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "复制目录路径",
+                                "Copy Folder Path",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(fp_copy.clone()));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(crate::i18n::tr(
+                                lang,
+                                "在文件管理器中显示",
+                                "Reveal in File Manager",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                let full_reveal = full_reveal.clone();
+                                e_reveal.update(cx, |this, cx| {
+                                    this.reveal_path_with_feedback(&full_reveal, cx);
+                                });
+                            }),
+                        )
+                    })
                     .child(div().w(px(12.)).text_color(muted_fg).child(if collapsed {
                         "▸"
                     } else {
@@ -1853,5 +2235,45 @@ mod tests {
         assert_eq!(tree.folders["crates"].count(), 3);
         assert_eq!(tree.folders["crates"].folders["core"].count(), 2);
         assert_eq!(tree.folders["crates"].folders["ui"].count(), 1);
+    }
+
+    fn conflict_entry(path: &str, x: char, y: char) -> StatusEntry {
+        StatusEntry {
+            path: path.to_string(),
+            orig_path: None,
+            x,
+            y,
+            is_untracked: false,
+            is_conflicted: true,
+            stage1_oid: None,
+            stage2_oid: None,
+            stage3_oid: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn collect_entries_and_batch_conflict_targets_handle_delete_conflicts() {
+        let entries = vec![
+            conflict_entry("dir/sub/a.txt", 'U', 'U'),
+            conflict_entry("dir/b.txt", 'U', 'D'),
+            conflict_entry("dir/c.txt", 'D', 'U'),
+            conflict_entry("other.txt", 'U', 'U'),
+        ];
+        let tree = build_change_tree(&entries);
+        let mut collected = Vec::new();
+        tree.folders["dir"].collect_entries(&mut collected);
+        assert_eq!(collected.len(), 3);
+
+        let all = batch_conflict_targets(&collected, BatchConflictAction::Ours);
+        assert_eq!(all.len(), 3);
+
+        let del_only = batch_conflict_targets(&collected, BatchConflictAction::AcceptDeleteOnly);
+        assert_eq!(
+            del_only,
+            vec![
+                ("dir/b.txt".to_string(), "UD".to_string()),
+                ("dir/c.txt".to_string(), "DU".to_string()),
+            ]
+        );
     }
 }

@@ -7,6 +7,7 @@ BIN="target/release/corallum"
 OUT_DIR="dist"
 APP_DIR="${OUT_DIR}/Corallum.app"
 
+rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 cp "${BIN}" "${APP_DIR}/Contents/MacOS/corallum"
 chmod +x "${APP_DIR}/Contents/MacOS/corallum"
@@ -27,7 +28,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-DMG="${OUT_DIR}/corallum-${VERSION}-${ARCH}-macos.dmg"
+DMG_NAME="corallum-${VERSION}-${ARCH}-macos.dmg"
+DMG="${OUT_DIR}/${DMG_NAME}"
 hdiutil create -volname "Corallum" -srcfolder "${APP_DIR}" -ov -format UDZO "${DMG}"
-shasum -a 256 "${DMG}" > "${DMG}.sha256"
+(cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
 echo "Built ${DMG}"
