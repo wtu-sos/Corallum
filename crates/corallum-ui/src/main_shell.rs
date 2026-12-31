@@ -589,9 +589,10 @@ impl MainShell {
         .detach();
     }
 
-    /// Immediately refresh the active tab (if not yet loaded/refreshing) and
-    /// defer background refresh of inactive unloaded tabs by 400ms to avoid
-    /// startup thread and disk IO spikes.
+    /// Immediately refresh the active tab (prioritized ahead of all other
+    /// repositories) and defer background refresh of inactive unloaded tabs by
+    /// 400ms. Inactive full refreshes are queued behind the active repository
+    /// and limited by the global full-refresh concurrency setting.
     fn refresh_active_then_defer_inactive(&mut self, cx: &mut Context<Self>) {
         let active_idx = self.active_tab;
         if let Some(tab) = active_idx.and_then(|idx| self.tabs.get(idx)) {
@@ -601,7 +602,7 @@ impl MainShell {
             };
             if needs {
                 tab.repo
-                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                    .update(cx, |repo, cx| repo.refresh_priority(RefreshScope::ALL, cx));
             }
         }
         let deferred: Vec<Entity<RepoEntity>> = self
@@ -627,7 +628,9 @@ impl MainShell {
                             !r.loaded_once && !r.refreshing
                         };
                         if still_needs {
-                            repo.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                            repo.update(cx, |repo, cx| {
+                                repo.refresh_background(RefreshScope::ALL, cx)
+                            });
                         }
                     }
                 });
@@ -755,7 +758,7 @@ impl MainShell {
             };
             if needs_load {
                 tab.repo
-                    .update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+                    .update(cx, |repo, cx| repo.refresh_priority(RefreshScope::ALL, cx));
             }
         }
         self.reconcile_watchers_and_poller(cx);

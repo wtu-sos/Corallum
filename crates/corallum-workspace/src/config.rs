@@ -147,8 +147,16 @@ pub enum ThemePreset {
     SwissCoral,
 }
 
+/// Default maximum number of repositories refreshed concurrently by full
+/// (`RefreshScope::ALL`) refreshes.
+pub const DEFAULT_REFRESH_MAX_CONCURRENCY: usize = 2;
+/// Minimum allowed concurrent full-refresh repositories.
+pub const MIN_REFRESH_MAX_CONCURRENCY: usize = 1;
+/// Maximum allowed concurrent full-refresh repositories.
+pub const MAX_REFRESH_MAX_CONCURRENCY: usize = 8;
+
 /// User configuration persisted to `<config_dir>/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Active UI language.
     #[serde(default)]
@@ -159,6 +167,9 @@ pub struct AppConfig {
     /// Untracked file scan mode for `git status` (`all` default, `normal`, or `no`).
     #[serde(default)]
     pub status_untracked_mode: StatusUntrackedMode,
+    /// Automatically stash tracked local changes before `git pull` (`--autostash`, default `true`).
+    #[serde(default = "default_pull_autostash")]
+    pub pull_autostash: bool,
     /// Preferred external editor.
     #[serde(default)]
     pub external_editor: ToolSetting,
@@ -168,8 +179,8 @@ pub struct AppConfig {
     /// Preferred external 2-way diff tool.
     #[serde(default)]
     pub external_diff_tool: ToolSetting,
-    /// Preferred external 3-way merge tool.
-    #[serde(default)]
+    /// Preferred external 3-way merge tool (defaults to built-in `"none"`).
+    #[serde(default = "default_builtin_merge_tool")]
     pub external_merge_tool: ToolSetting,
     /// Custom user scripts.
     #[serde(default)]
@@ -192,12 +203,53 @@ pub struct AppConfig {
     /// Maximum matches retained per repository during cross-repo search (default `200`).
     #[serde(default = "default_cross_search_per_repo_cap")]
     pub cross_search_per_repo_cap: usize,
+    /// Maximum number of repositories refreshed concurrently by full
+    /// (`RefreshScope::ALL`) refreshes (default `2`, range `1..=8`).
+    #[serde(default = "default_refresh_max_concurrency")]
+    pub refresh_max_concurrency: usize,
     /// Optional custom directory for performance and runtime logs (empty = `<cache_dir>/logs`).
     #[serde(default)]
     pub log_dir: String,
     /// Log file naming & 100 MiB rotation mode (`append` or `pid_file`).
     #[serde(default)]
     pub log_mode: corallum_core::perf_log::LogFileMode,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: AppLanguage::default(),
+            theme_preset: ThemePreset::default(),
+            status_untracked_mode: StatusUntrackedMode::default(),
+            pull_autostash: default_pull_autostash(),
+            external_editor: ToolSetting::default(),
+            external_terminal: ToolSetting::default(),
+            external_diff_tool: ToolSetting::default(),
+            external_merge_tool: default_builtin_merge_tool(),
+            custom_scripts: Vec::new(),
+            disabled_plugins: Vec::new(),
+            update_channel: crate::update::UpdateChannel::default(),
+            update_feed_url: String::new(),
+            pre_commit_max_concurrency: default_hook_concurrency(),
+            pre_commit_hooks: Vec::new(),
+            cross_search_per_repo_cap: default_cross_search_per_repo_cap(),
+            refresh_max_concurrency: default_refresh_max_concurrency(),
+            log_dir: String::new(),
+            log_mode: corallum_core::perf_log::LogFileMode::default(),
+        }
+    }
+}
+
+fn default_pull_autostash() -> bool {
+    true
+}
+
+fn default_builtin_merge_tool() -> ToolSetting {
+    ToolSetting {
+        preset_id: "none".to_string(),
+        program: String::new(),
+        args: Vec::new(),
+    }
 }
 
 fn default_hook_concurrency() -> usize {
@@ -208,7 +260,21 @@ fn default_cross_search_per_repo_cap() -> usize {
     crate::cross_search::DEFAULT_PER_REPO_MATCH_CAP
 }
 
+fn default_refresh_max_concurrency() -> usize {
+    DEFAULT_REFRESH_MAX_CONCURRENCY
+}
+
 impl AppConfig {
+    /// Effective concurrent full-refresh repository limit (`1..=8`).
+    pub fn effective_refresh_max_concurrency(&self) -> usize {
+        if self.refresh_max_concurrency == 0 {
+            DEFAULT_REFRESH_MAX_CONCURRENCY
+        } else {
+            self.refresh_max_concurrency
+                .clamp(MIN_REFRESH_MAX_CONCURRENCY, MAX_REFRESH_MAX_CONCURRENCY)
+        }
+    }
+
     /// Effective per-repository match limit for cross-repo search (`10..=5000`).
     pub fn effective_cross_search_per_repo_cap(&self) -> usize {
         if self.cross_search_per_repo_cap == 0 {
@@ -471,6 +537,56 @@ mod tests {
         std::fs::write(dir.path().join("config.toml"), "[[[invalid toml").unwrap();
         let store = ConfigStore::load(dir.path());
         assert_eq!(store.config().language, AppLanguage::ZhCn);
+        assert!(store.config().pull_autostash);
+        assert_eq!(store.config().external_merge_tool.preset_id, "none");
         assert!(store.config().custom_scripts.is_empty());
+    }
+
+    #[test]
+    fn pull_autostash_defaults_true_and_round_trips() {
+        assert!(AppConfig::default().pull_autostash);
+        assert_eq!(AppConfig::default().external_merge_tool.preset_id, "none");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Legacy config without pull_autostash or external_merge_tool should use defaults.
+        std::fs::write(dir.path().join("config.toml"), "language = \"zh_cn\"\n").unwrap();
+        let mut store = ConfigStore::load(dir.path());
+        assert!(store.config().pull_autostash);
+        assert_eq!(store.config().external_merge_tool.preset_id, "none");
+
+        store.config_mut().pull_autostash = false;
+        store.save().expect("save");
+        let reloaded = ConfigStore::load(dir.path());
+        assert!(!reloaded.config().pull_autostash);
+    }
+
+    #[test]
+    fn refresh_max_concurrency_defaults_and_clamps() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.refresh_max_concurrency, DEFAULT_REFRESH_MAX_CONCURRENCY);
+        assert_eq!(cfg.effective_refresh_max_concurrency(), 2);
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        // Legacy config without refresh_max_concurrency uses the default.
+        std::fs::write(dir.path().join("config.toml"), "language = \"zh_cn\"\n").unwrap();
+        let mut store = ConfigStore::load(dir.path());
+        assert_eq!(store.config().refresh_max_concurrency, 2);
+
+        store.config_mut().refresh_max_concurrency = 3;
+        store.save().expect("save");
+        let reloaded = ConfigStore::load(dir.path());
+        assert_eq!(reloaded.config().refresh_max_concurrency, 3);
+        assert_eq!(reloaded.config().effective_refresh_max_concurrency(), 3);
+
+        let mut clamped = AppConfig {
+            refresh_max_concurrency: 0,
+            ..AppConfig::default()
+        };
+        assert_eq!(clamped.effective_refresh_max_concurrency(), 2);
+        clamped.refresh_max_concurrency = 99;
+        assert_eq!(
+            clamped.effective_refresh_max_concurrency(),
+            MAX_REFRESH_MAX_CONCURRENCY
+        );
     }
 }

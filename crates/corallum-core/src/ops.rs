@@ -849,6 +849,22 @@ where
     Ok(())
 }
 
+/// Build the CLI argument list for `git pull`.
+pub fn build_pull_args(remote: Option<&str>, autostash: bool, ff_only: bool) -> Vec<String> {
+    let mut args = vec!["pull".to_string()];
+    if ff_only {
+        args.push("--ff-only".to_string());
+    }
+    if autostash {
+        args.push("--autostash".to_string());
+    }
+    args.push("--progress".to_string());
+    if let Some(remote) = remote {
+        args.push(remote.to_string());
+    }
+    args
+}
+
 /// Pull from a remote (`git pull --progress [remote]`).
 pub fn pull<F>(
     runner: &CliRunner,
@@ -860,10 +876,22 @@ pub fn pull<F>(
 where
     F: Fn(GitProgress) + Send + Sync + 'static,
 {
-    let mut args = vec!["pull".to_string(), "--progress".to_string()];
-    if let Some(remote) = remote {
-        args.push(remote.to_string());
-    }
+    pull_with_options(runner, repo_path, remote, false, token, on_progress)
+}
+
+/// Pull from a remote with explicit options (`--autostash` when enabled).
+pub fn pull_with_options<F>(
+    runner: &CliRunner,
+    repo_path: &Path,
+    remote: Option<&str>,
+    autostash: bool,
+    token: Option<&CancellationToken>,
+    on_progress: F,
+) -> Result<(), OpsError>
+where
+    F: Fn(GitProgress) + Send + Sync + 'static,
+{
+    let args = build_pull_args(remote, autostash, false);
     runner.run_with_progress(
         CliRequest::write(repo_path.to_path_buf(), args),
         token,
@@ -902,4 +930,29 @@ where
         on_progress,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_pull_args;
+
+    #[test]
+    fn build_pull_args_respects_autostash_and_ff_only() {
+        assert_eq!(
+            build_pull_args(None, true, false),
+            vec!["pull", "--autostash", "--progress"]
+        );
+        assert_eq!(
+            build_pull_args(Some("origin"), false, false),
+            vec!["pull", "--progress", "origin"]
+        );
+        assert_eq!(
+            build_pull_args(None, true, true),
+            vec!["pull", "--ff-only", "--autostash", "--progress"]
+        );
+        assert_eq!(
+            build_pull_args(Some("upstream"), true, true),
+            vec!["pull", "--ff-only", "--autostash", "--progress", "upstream"]
+        );
+    }
 }

@@ -2,6 +2,7 @@
 //! file-level actions and the commit / amend composer.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -147,141 +148,14 @@ impl RepoView {
         column = column.child(view_bar);
 
         if !status.conflicted.is_empty() {
-            let lang = AppState::language(cx);
-            let mut list = v_flex().gap_1();
-            for entry in &status.conflicted {
-                let p_ours = entry.path.clone();
-                let p_theirs = entry.path.clone();
-                let p_resolve = entry.path.clone();
-                let p_merge = entry.path.clone();
-                let entry_for_builtin = entry.clone();
-                list = list.child(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .items_center()
-                        .flex_wrap()
-                        .child(widgets::chip(entry.code(), danger, primary_fg))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .child(entry.path.clone()),
-                        )
-                        .child(
-                            Button::new(format!("conflict-builtin:{}:{}", self.id, entry.path))
-                                .primary()
-                                .compact()
-                                .label(crate::i18n::tr(lang, "内置三方解决", "3-Way Merge"))
-                                .tooltip(crate::i18n::tr(
-                                    lang,
-                                    "在内置三方合并视图（Ours / Base / Theirs）中解决该冲突",
-                                    "Resolve this conflict in the built-in 3-way merge view",
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_merge_resolver(entry_for_builtin.clone(), window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("conflict-merge:{}:{}", self.id, entry.path))
-                                .outline()
-                                .compact()
-                                .label(i18n::t(lang, "conflict.external_merge"))
-                                .tooltip("使用设置中配置的外部三方合并工具打开该冲突文件")
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.launch_merge_for_path(p_merge.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("conflict-ours:{}:{}", self.id, entry.path))
-                                .ghost()
-                                .compact()
-                                .label(i18n::t(lang, "conflict.ours"))
-                                .tooltip("采纳本地版本（Ours）并标记该冲突文件已解决")
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    let p = p_ours.clone();
-                                    this.run_simple_op_scoped(
-                                        "采纳 Ours",
-                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
-                                        cx,
-                                        move |runner, root| {
-                                            advanced_ops::checkout_ours(&runner, &root, &p)
-                                                .and_then(|()| {
-                                                    advanced_ops::mark_resolved(&runner, &root, &p)
-                                                })
-                                                .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("conflict-theirs:{}:{}", self.id, entry.path))
-                                .ghost()
-                                .compact()
-                                .label(i18n::t(lang, "conflict.theirs"))
-                                .tooltip("采纳对方版本（Theirs）并标记该冲突文件已解决")
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    let p = p_theirs.clone();
-                                    this.run_simple_op_scoped(
-                                        "采纳 Theirs",
-                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
-                                        cx,
-                                        move |runner, root| {
-                                            advanced_ops::checkout_theirs(&runner, &root, &p)
-                                                .and_then(|()| {
-                                                    advanced_ops::mark_resolved(&runner, &root, &p)
-                                                })
-                                                .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("conflict-done:{}:{}", self.id, entry.path))
-                                .primary()
-                                .compact()
-                                .label(i18n::t(lang, "conflict.resolved"))
-                                .tooltip("将该冲突文件执行 git add 标记为已解决")
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    let p = p_resolve.clone();
-                                    this.run_simple_op_scoped(
-                                        "标记已解决",
-                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
-                                        cx,
-                                        move |runner, root| {
-                                            advanced_ops::mark_resolved(&runner, &root, &p)
-                                                .map_err(|err| err.to_string())
-                                        },
-                                    );
-                                })),
-                        ),
-                );
-            }
-            let section = v_flex()
-                .flex_shrink_0()
-                .gap_1()
-                .p_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(danger.opacity(0.6))
-                .child(div().flex_shrink_0().child(widgets::section_title(
-                    format!("冲突 (Conflicted) — {}", status.conflicted.len()),
-                    danger,
-                )))
-                .child(
-                    div()
-                        .w_full()
-                        .max_h(px(160.))
-                        .overflow_y_scrollbar()
-                        .id(ElementId::from(format!(
-                            "changes-conflict-scroll:{}",
-                            self.id
-                        )))
-                        .child(list),
-                );
-            column = column.child(section);
+            column = column.child(self.render_conflict_section(
+                &status.conflicted,
+                muted,
+                muted_fg,
+                danger,
+                primary_fg,
+                cx,
+            ));
         }
 
         column = column.child(self.render_change_section(
@@ -603,6 +477,451 @@ impl RepoView {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn render_conflict_section(
+        &self,
+        entries: &[StatusEntry],
+        muted: Hsla,
+        muted_fg: Hsla,
+        danger: Hsla,
+        primary_fg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lang = AppState::language(cx);
+        let use_external = AppState::resolve_merge_tool(cx).is_some();
+        let mut list = v_flex().w_full().gap_0p5();
+        if self.changes_tree_view {
+            let tree = build_change_tree(entries);
+            let mut rows = Vec::new();
+            let collapsed: &HashSet<String> = &self.collapsed_change_folders;
+            self.render_conflict_tree(
+                &tree,
+                "",
+                0,
+                collapsed,
+                use_external,
+                muted,
+                muted_fg,
+                danger,
+                primary_fg,
+                &mut rows,
+                cx,
+            );
+            list = list.children(rows);
+        } else {
+            for entry in entries {
+                list = list.child(self.render_conflict_row(
+                    entry,
+                    &entry.path,
+                    px(8.),
+                    use_external,
+                    lang,
+                    muted,
+                    danger,
+                    primary_fg,
+                    cx,
+                ));
+            }
+        }
+
+        v_flex()
+            .flex_shrink_0()
+            .gap_1()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(danger.opacity(0.6))
+            .child(div().w_full().flex_shrink_0().child(widgets::section_title(
+                format!(
+                    "{} — {}",
+                    crate::i18n::tr(lang, "冲突 (Conflicted)", "Conflicted"),
+                    entries.len()
+                ),
+                danger,
+            )))
+            .child(
+                div()
+                    .w_full()
+                    .max_h(px(180.))
+                    .overflow_y_scrollbar()
+                    .id(ElementId::from(format!(
+                        "changes-conflict-scroll:{}",
+                        self.id
+                    )))
+                    .child(list),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_conflict_tree(
+        &self,
+        node: &ChangeTreeNode<'_>,
+        prefix: &str,
+        depth: usize,
+        collapsed_folders: &HashSet<String>,
+        use_external: bool,
+        muted: Hsla,
+        muted_fg: Hsla,
+        danger: Hsla,
+        primary_fg: Hsla,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = AppState::language(cx);
+        let indent = px(8. + depth as f32 * 14.);
+        for (folder, child) in &node.folders {
+            let folder_path = if prefix.is_empty() {
+                (*folder).to_string()
+            } else {
+                format!("{prefix}/{folder}")
+            };
+            let folder_key = format!("conflicted:{folder_path}");
+            let collapsed = collapsed_folders.contains(&folder_key);
+            let fk_click = folder_key.clone();
+            let count = child.count();
+            out.push(
+                h_flex()
+                    .id(ElementId::from(format!(
+                        "change-folder:{}:{folder_key}",
+                        self.id
+                    )))
+                    .w_full()
+                    .pl(indent)
+                    .pr_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_xs()
+                    .hover(|s| s.bg(muted.opacity(0.5)))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        if !this.collapsed_change_folders.remove(&fk_click) {
+                            this.collapsed_change_folders.insert(fk_click.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().w(px(12.)).text_color(muted_fg).child(if collapsed {
+                        "▸"
+                    } else {
+                        "▾"
+                    }))
+                    .child(div().text_color(muted_fg).child("📁"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child((*folder).to_string()),
+                    )
+                    .child(div().text_color(muted_fg).child(format!("{count}")))
+                    .into_any_element(),
+            );
+            if !collapsed {
+                self.render_conflict_tree(
+                    child,
+                    &folder_path,
+                    depth + 1,
+                    collapsed_folders,
+                    use_external,
+                    muted,
+                    muted_fg,
+                    danger,
+                    primary_fg,
+                    out,
+                    cx,
+                );
+            }
+        }
+        for (leaf, entry) in &node.leaves {
+            out.push(self.render_conflict_row(
+                entry,
+                leaf,
+                indent,
+                use_external,
+                lang,
+                muted,
+                danger,
+                primary_fg,
+                cx,
+            ));
+        }
+    }
+
+    /// Reveal `path` in the OS file manager, falling back to its parent folder
+    /// when the file itself is missing (e.g. a delete-side merge conflict), and
+    /// surface failures as an inline error notice instead of silently ignoring
+    /// them.
+    fn reveal_path_with_feedback(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let platform = AppState::platform(cx);
+        let mut result = platform.reveal_in_file_manager(path);
+        if matches!(&result, Err(corallum_platform::PlatformError::NotFound(_)))
+            && let Some(parent) = path.parent().filter(|parent| parent.exists())
+        {
+            result = platform.reveal_in_file_manager(parent);
+        }
+        if let Err(err) = result {
+            self.notice = Some((format!("打开资源管理器失败：{err}"), true));
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_conflict_row(
+        &self,
+        entry: &StatusEntry,
+        display_name: &str,
+        indent: Pixels,
+        use_external: bool,
+        lang: corallum_workspace::AppLanguage,
+        muted: Hsla,
+        danger: Hsla,
+        primary_fg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = entry.path.clone();
+        let code = entry.code();
+        let is_delete_conflict = matches!(code.as_str(), "UD" | "DU");
+        let entry_btn = entry.clone();
+        let entry_dbl = entry.clone();
+        let entry_ctx_auto = entry.clone();
+        let entry_ctx_builtin = entry.clone();
+        let p_ctx_ext = path.clone();
+        let p_ctx_ours = path.clone();
+        let p_ctx_theirs = path.clone();
+        let p_ctx_del = path.clone();
+        let p_ctx_resolve = path.clone();
+        let p_cp = path.clone();
+        let repo_root = self.repo.read(cx).root.clone();
+        let full_path = repo_root.join(&path);
+        let entity = cx.entity();
+        let resolve_tip = if use_external {
+            crate::i18n::tr(
+                lang,
+                "使用设置中配置的外部合并工具解决该冲突",
+                "Resolve this conflict using the configured external merge tool",
+            )
+        } else {
+            crate::i18n::tr(
+                lang,
+                "使用内置三方合并视图解决该冲突（可在设置中切换外部合并工具）",
+                "Resolve this conflict with the built-in 3-way merge view (configurable in Settings)",
+            )
+        };
+
+        h_flex()
+            .id(ElementId::from(format!(
+                "conflict-row:{}:{}",
+                self.id, path
+            )))
+            .w_full()
+            .pl(indent)
+            .pr_2()
+            .py_1()
+            .rounded_md()
+            .gap_2()
+            .items_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(muted.opacity(0.5)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() >= 2 {
+                    this.resolve_conflict_according_to_settings(entry_dbl.clone(), window, cx);
+                }
+            }))
+            .context_menu(move |menu, _window, _cx| {
+                let e_auto = entity.clone();
+                let e_builtin = entity.clone();
+                let e_ext = entity.clone();
+                let e_ours = entity.clone();
+                let e_theirs = entity.clone();
+                let e_del = entity.clone();
+                let e_res = entity.clone();
+                let entry_auto = entry_ctx_auto.clone();
+                let entry_builtin = entry_ctx_builtin.clone();
+                let p_ext = p_ctx_ext.clone();
+                let p_ours = p_ctx_ours.clone();
+                let p_theirs = p_ctx_theirs.clone();
+                let p_del = p_ctx_del.clone();
+                let p_res = p_ctx_resolve.clone();
+                let p_cp_item = p_cp.clone();
+                let full_item = full_path.clone();
+                let e_reveal = entity.clone();
+
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr(lang, "解决冲突", "Resolve Conflict"))
+                            .on_click(move |_, window, cx| {
+                                e_auto.update(cx, |this, cx| {
+                                    this.resolve_conflict_according_to_settings(
+                                        entry_auto.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(crate::i18n::tr(
+                            lang,
+                            "内置三方解决",
+                            "Built-in 3-Way Merge",
+                        ))
+                        .on_click(move |_, window, cx| {
+                            e_builtin.update(cx, |this, cx| {
+                                this.open_merge_resolver(entry_builtin.clone(), window, cx);
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new(i18n::t(lang, "conflict.external_merge")).on_click(
+                            move |_, _, cx| {
+                                e_ext.update(cx, |this, cx| {
+                                    this.launch_merge_for_path(p_ext.clone(), cx);
+                                });
+                            },
+                        ),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new(i18n::t(lang, "conflict.ours")).on_click(
+                        move |_, _, cx| {
+                            let p = p_ours.clone();
+                            e_ours.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "采纳 Ours",
+                                    RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                    cx,
+                                    move |runner, root| {
+                                        advanced_ops::checkout_ours(&runner, &root, &p)
+                                            .and_then(|()| {
+                                                advanced_ops::mark_resolved(&runner, &root, &p)
+                                            })
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(i18n::t(lang, "conflict.theirs")).on_click(
+                            move |_, _, cx| {
+                                let p = p_theirs.clone();
+                                e_theirs.update(cx, |this, cx| {
+                                    this.run_simple_op_scoped(
+                                        "采纳 Theirs",
+                                        RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                        cx,
+                                        move |runner, root| {
+                                            advanced_ops::checkout_theirs(&runner, &root, &p)
+                                                .and_then(|()| {
+                                                    advanced_ops::mark_resolved(&runner, &root, &p)
+                                                })
+                                                .map_err(|err| err.to_string())
+                                        },
+                                    );
+                                });
+                            },
+                        ),
+                    );
+                if is_delete_conflict {
+                    menu = menu.item(
+                        PopupMenuItem::new(crate::i18n::tr(
+                            lang,
+                            "接受删除 (git rm)",
+                            "Accept Delete (git rm)",
+                        ))
+                        .on_click(move |_, _, cx| {
+                            let p = p_del.clone();
+                            e_del.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "接受删除",
+                                    RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                    cx,
+                                    move |runner, root| {
+                                        advanced_ops::accept_delete(&runner, &root, &p)
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        }),
+                    );
+                }
+                menu.item(
+                    PopupMenuItem::new(i18n::t(lang, "conflict.resolved")).on_click(
+                        move |_, _, cx| {
+                            let p = p_res.clone();
+                            e_res.update(cx, |this, cx| {
+                                this.run_simple_op_scoped(
+                                    "标记已解决",
+                                    RefreshScope::STATUS | RefreshScope::OPERATION_STATE,
+                                    cx,
+                                    move |runner, root| {
+                                        advanced_ops::mark_resolved(&runner, &root, &p)
+                                            .map_err(|err| err.to_string())
+                                    },
+                                );
+                            });
+                        },
+                    ),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(crate::i18n::tr(lang, "复制路径", "Copy Path")).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(p_cp_item.clone()));
+                        },
+                    ),
+                )
+                .item(
+                    PopupMenuItem::new(crate::i18n::tr(
+                        lang,
+                        "在文件管理器中显示",
+                        "Reveal in File Manager",
+                    ))
+                    .on_click(move |_, _, cx| {
+                        let p = full_item.clone();
+                        e_reveal.update(cx, |this, cx| {
+                            this.reveal_path_with_feedback(&p, cx);
+                        });
+                    }),
+                )
+            })
+            .child(widgets::chip(code, danger, primary_fg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .child(display_name.to_string()),
+            )
+            .child(
+                Button::new(format!("conflict-resolve:{}:{}", self.id, path))
+                    .ghost()
+                    .compact()
+                    .icon(widgets::btn_icon("icons/git-merge.svg"))
+                    .tooltip(resolve_tip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.resolve_conflict_according_to_settings(entry_btn.clone(), window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn resolve_conflict_according_to_settings(
+        &mut self,
+        entry: StatusEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if AppState::resolve_merge_tool(cx).is_some() {
+            self.launch_merge_for_path(entry.path, cx);
+        } else {
+            self.open_merge_resolver(entry, window, cx);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_change_row(
         &self,
         kind: ChangeKind,
@@ -706,6 +1025,7 @@ impl RepoView {
                 let full_path = repo_root.join(&ctx_path);
                 let e_act = entity.clone();
                 let e_del = entity.clone();
+                let e_reveal = entity.clone();
                 let menu = match kind {
                     ChangeKind::Staged => menu.item(
                         PopupMenuItem::new(crate::i18n::tr(
@@ -860,8 +1180,10 @@ impl RepoView {
                             "Reveal in File Manager",
                         ))
                         .on_click(move |_, _, cx| {
-                            let platform = AppState::platform(cx);
-                            let _ = platform.reveal_in_file_manager(&full_path);
+                            let p = full_path.clone();
+                            e_reveal.update(cx, |this, cx| {
+                                this.reveal_path_with_feedback(&p, cx);
+                            });
                         }),
                     );
                 let batch_paths: Vec<String> = {

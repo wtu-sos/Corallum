@@ -5,6 +5,7 @@ pub mod dialogs;
 pub mod i18n;
 pub mod main_shell;
 pub mod plugin_bridge;
+pub mod refresh_scheduler;
 pub mod repo_entity;
 pub mod repo_view;
 pub mod ui_kit;

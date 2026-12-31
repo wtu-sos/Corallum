@@ -94,6 +94,7 @@ pub fn batch_pull_all(
     runner: Arc<CliRunner>,
     targets: &[BatchTarget],
     ff_only: bool,
+    autostash: bool,
     max_concurrency: usize,
     token: Option<CancellationToken>,
     progress_tx: Option<Sender<BatchRepoResult>>,
@@ -105,20 +106,22 @@ pub fn batch_pull_all(
         progress_tx,
         move |target, tok| {
             if ff_only {
-                let mut args = vec![
-                    "pull".to_string(),
-                    "--ff-only".to_string(),
-                    "--progress".to_string(),
-                ];
-                let req =
-                    corallum_core::cli::CliRequest::write(target.repo_path.clone(), args.drain(..));
+                let args = ops::build_pull_args(None, autostash, true);
+                let req = corallum_core::cli::CliRequest::write(target.repo_path.clone(), args);
                 runner
                     .run_cancellable(req, tok.as_ref())
                     .map(|_| ())
                     .map_err(|err| err.to_string())
             } else {
-                ops::pull(&runner, &target.repo_path, None, tok.as_ref(), |_| {})
-                    .map_err(|err| err.to_string())
+                ops::pull_with_options(
+                    &runner,
+                    &target.repo_path,
+                    None,
+                    autostash,
+                    tok.as_ref(),
+                    |_| {},
+                )
+                .map_err(|err| err.to_string())
             }
         },
     )

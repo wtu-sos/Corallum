@@ -64,7 +64,8 @@ impl MergeViewState {
 }
 
 impl RepoView {
-    /// Open the built-in 3-way conflict resolver for `entry`.
+    /// Open the built-in 3-way conflict resolver in a dedicated standalone
+    /// Fork/WinMerge-style window for `entry`.
     pub fn open_merge_resolver(
         &mut self,
         entry: StatusEntry,
@@ -72,9 +73,9 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) {
         let gix_cache = AppState::gix_cache(cx);
-        let (repo_key, root) = {
+        let (repo_key, root, repo_entity) = {
             let repo = self.repo.read(cx);
-            (repo.repo_key.clone(), repo.root.clone())
+            (repo.repo_key.clone(), repo.root.clone(), self.repo.clone())
         };
         let options = MergeCompareOptions::default();
         let entry_bg = entry.clone();
@@ -87,43 +88,20 @@ impl RepoView {
                     let gix = gix_cache
                         .get_or_open(&repo_key, &root)
                         .map_err(|err| err.to_string())?;
-                    MergeDocument::from_status_entry_lite(&gix, &entry_bg, options)
+                    MergeDocument::from_status_entry(&gix, &entry_bg, options)
                         .map_err(|err| err.to_string())
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _window, cx| {
                 this.busy_label = None;
                 match result {
                     Ok(doc) => {
-                        let initial = doc.render_output();
-                        let result_input = cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .default_value(initial)
-                                .placeholder("合并结果（可直接手工微调）")
-                        });
-                        let sizes = Rc::new(vec![
-                            size(px(900.), px(MERGE_ROW_HEIGHT));
-                            doc.aligned_rows.len()
-                        ]);
-                        let block_bands = Rc::new(
-                            doc.blocks
-                                .iter()
-                                .map(|b| (b.kind, b.is_unresolved()))
-                                .collect(),
-                        );
-                        this.merge_view = Some(MergeViewState {
-                            path: entry.path.clone(),
-                            entry,
+                        super::merge_window::open_merge_window(
+                            repo_entity.clone(),
+                            entry.clone(),
                             doc,
-                            show_base: true,
-                            result_input,
-                            active_conflict_pos: 0,
-                            sizes,
-                            block_bands,
-                            scroll_handle: VirtualListScrollHandle::new(),
-                            recompute_seq: 0,
-                        });
-                        this.center_mode = CenterMode::Merge;
+                            cx,
+                        );
                     }
                     Err(err) => {
                         this.notice = Some((format!("打开三方冲突解决器失败：{err}"), true));

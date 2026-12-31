@@ -277,6 +277,121 @@ impl MainShell {
                         );
                     }
 
+                    // Full-refresh global concurrency limit (default: 2 repositories)
+                    {
+                        let max_refresh = cfg.effective_refresh_max_concurrency();
+                        let mut refresh_row = h_flex().gap_1().flex_wrap().items_center();
+                        for n in [1usize, 2, 3, 4] {
+                            let e_r = entity.clone();
+                            refresh_row = refresh_row.child(
+                                if max_refresh == n {
+                                    Button::new(format!("set-refresh-max-{n}")).primary()
+                                } else {
+                                    Button::new(format!("set-refresh-max-{n}")).outline()
+                                }
+                                .compact()
+                                .label(if lang == AppLanguage::ZhCn {
+                                    format!("{n} 个仓库")
+                                } else {
+                                    format!("{n} repos")
+                                })
+                                .tooltip(i18n::tr(
+                                    lang,
+                                    "同时最多对 N 个仓库执行全量刷新；启动/切换工作区时优先立即刷新当前激活仓库，其余仓库排队等待",
+                                    "Maximum repositories refreshed concurrently; the active repository refreshes first and others queue",
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    {
+                                        let state = cx.global_mut::<AppState>();
+                                        state.config.config_mut().refresh_max_concurrency = n;
+                                        let _ = state.config.save();
+                                    }
+                                    crate::refresh_scheduler::pump_refresh_scheduler(cx);
+                                    e_r.update(cx, |_, cx| cx.notify());
+                                    window.refresh();
+                                }),
+                            );
+                        }
+                        col = col.child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr(
+                                            lang,
+                                            "全量刷新并发上限",
+                                            "Full Refresh Concurrency Limit",
+                                        )),
+                                )
+                                .child(refresh_row)
+                                .child(div().text_xs().text_color(muted_fg).child(i18n::tr(
+                                    lang,
+                                    "同时最多刷新的仓库数量（默认 2，可在 config.toml 的 refresh_max_concurrency 中调整 1–8）；当前激活仓库始终优先刷新，其余在完成后按上限依次刷新。",
+                                    "Maximum repositories refreshed at once (default 2; tune refresh_max_concurrency 1–8 in config.toml). The active repository always refreshes first, then others in order within the limit.",
+                                ))),
+                        );
+                    }
+
+                    // Git pull --autostash option (default: enabled)
+                    {
+                        let autostash = cfg.pull_autostash;
+                        let mut pull_row = h_flex().gap_1().flex_wrap().items_center();
+                        for (val, id_sfx, zh, en) in [
+                            (
+                                true,
+                                "on",
+                                "启用 --autostash（默认）",
+                                "Enable --autostash (default)",
+                            ),
+                            (false, "off", "关闭 --autostash", "Disable --autostash"),
+                        ] {
+                            let e_p = entity.clone();
+                            pull_row = pull_row.child(
+                                if autostash == val {
+                                    Button::new(format!("set-pull-autostash-{id_sfx}")).primary()
+                                } else {
+                                    Button::new(format!("set-pull-autostash-{id_sfx}")).outline()
+                                }
+                                .compact()
+                                .label(i18n::tr(lang, zh, en))
+                                .tooltip(i18n::tr(
+                                    lang,
+                                    "Pull 前自动暂存已跟踪文件的本地改动并在拉取后恢复；冲突时保留 stash 不丢弃数据",
+                                    "Automatically stash tracked local changes before Pull and reapply afterwards; keeps stash on conflict",
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    let state = cx.global_mut::<AppState>();
+                                    state.config.config_mut().pull_autostash = val;
+                                    let _ = state.config.save();
+                                    e_p.update(cx, |_, cx| cx.notify());
+                                    window.refresh();
+                                }),
+                            );
+                        }
+                        col = col.child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(i18n::tr(
+                                            lang,
+                                            "Git Pull 选项",
+                                            "Git Pull Options",
+                                        )),
+                                )
+                                .child(pull_row)
+                                .child(div().text_xs().text_color(muted_fg).child(i18n::tr(
+                                    lang,
+                                    "开启后执行 git pull --autostash（仅暂存已跟踪改动，不含未跟踪文件；若恢复冲突会保留在 Stashes 列表中）。",
+                                    "Runs git pull --autostash (stashes tracked changes only; conflicts remain safely in Stashes).",
+                                ))),
+                        );
+                    }
+
                     // External Diff / Merge tools (Built-in/None + detected presets + Custom picker + Re-detect)
                     let diff_setting = cfg.external_diff_tool.clone();
                     let diff_is_none = diff_setting.preset_id == "none";
@@ -400,7 +515,9 @@ impl MainShell {
                     });
 
                     let merge_setting = cfg.external_merge_tool.clone();
-                    let merge_is_none = merge_setting.preset_id == "none";
+                    let merge_is_none = merge_setting.preset_id == "none"
+                        || (merge_setting.preset_id.trim().is_empty()
+                            && merge_setting.program.trim().is_empty());
                     let merge_is_custom =
                         !merge_is_none && !merge_setting.program.trim().is_empty();
                     let merge_presets: Vec<_> =

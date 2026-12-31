@@ -28,8 +28,9 @@ pub use batch::{
     batch_pull_all,
 };
 pub use config::{
-    AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript, ScriptContext,
-    StatusUntrackedMode, ThemePreset, ToolSetting, default_executable_config_dir,
+    AppConfig, AppLanguage, ConfigError, ConfigStore, CustomScript,
+    DEFAULT_REFRESH_MAX_CONCURRENCY, MAX_REFRESH_MAX_CONCURRENCY, MIN_REFRESH_MAX_CONCURRENCY,
+    ScriptContext, StatusUntrackedMode, ThemePreset, ToolSetting, default_executable_config_dir,
     has_custom_config_dir, resolve_app_config_dir, save_custom_config_dir,
 };
 pub use cross_search::{

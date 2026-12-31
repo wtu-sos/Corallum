@@ -823,3 +823,152 @@ pub fn intra_line_highlights(base: &str, modified: &str) -> (Vec<Range<usize>>, 
     }
     (mod_ranges, base_ranges)
 }
+
+/// Classification of a single row in a side-by-side 2-way diff (used for
+/// Modify/Delete conflicts so the user can inspect every change against `Base`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoWayRowKind {
+    Unchanged,
+    Added,
+    Removed,
+    Modified,
+}
+
+/// One aligned row comparing `Base` (left) and the surviving modified side (right).
+#[derive(Debug, Clone)]
+pub struct TwoWayDiffRow {
+    pub kind: TwoWayRowKind,
+    pub base: AlignedCell,
+    pub modified: AlignedCell,
+}
+
+/// Build an aligned side-by-side 2-way diff with word-level intra-line
+/// highlights and `(added_lines, removed_lines)` counts.
+pub fn build_two_way_diff_rows(
+    base: &str,
+    modified: &str,
+    options: MergeCompareOptions,
+) -> (Vec<TwoWayDiffRow>, usize, usize) {
+    let base_raw = split_lines_raw(base);
+    let mod_raw = split_lines_raw(modified);
+    let base_norm = normalize_lines(&base_raw, options);
+    let mod_norm = normalize_lines(&mod_raw, options);
+    let base_refs: Vec<&str> = base_norm.iter().map(String::as_str).collect();
+    let mod_refs: Vec<&str> = mod_norm.iter().map(String::as_str).collect();
+
+    let diff = TextDiff::from_slices(&base_refs, &mod_refs);
+    let mut rows = Vec::new();
+    let mut base_ln = 1usize;
+    let mut mod_ln = 1usize;
+    let mut added = 0usize;
+    let mut removed = 0usize;
+
+    for op in diff.ops() {
+        match op.tag() {
+            similar::DiffTag::Equal => {
+                let len = op.old_range().len();
+                for k in 0..len {
+                    let b_idx = op.old_range().start + k;
+                    let m_idx = op.new_range().start + k;
+                    rows.push(TwoWayDiffRow {
+                        kind: TwoWayRowKind::Unchanged,
+                        base: AlignedCell::Line {
+                            lineno: base_ln,
+                            text: base_raw[b_idx].clone(),
+                            highlights: Vec::new(),
+                        },
+                        modified: AlignedCell::Line {
+                            lineno: mod_ln,
+                            text: mod_raw[m_idx].clone(),
+                            highlights: Vec::new(),
+                        },
+                    });
+                    base_ln += 1;
+                    mod_ln += 1;
+                }
+            }
+            similar::DiffTag::Delete => {
+                for b_idx in op.old_range() {
+                    rows.push(TwoWayDiffRow {
+                        kind: TwoWayRowKind::Removed,
+                        base: AlignedCell::Line {
+                            lineno: base_ln,
+                            text: base_raw[b_idx].clone(),
+                            highlights: Vec::new(),
+                        },
+                        modified: AlignedCell::Ghost,
+                    });
+                    base_ln += 1;
+                    removed += 1;
+                }
+            }
+            similar::DiffTag::Insert => {
+                for m_idx in op.new_range() {
+                    rows.push(TwoWayDiffRow {
+                        kind: TwoWayRowKind::Added,
+                        base: AlignedCell::Ghost,
+                        modified: AlignedCell::Line {
+                            lineno: mod_ln,
+                            text: mod_raw[m_idx].clone(),
+                            highlights: Vec::new(),
+                        },
+                    });
+                    mod_ln += 1;
+                    added += 1;
+                }
+            }
+            similar::DiffTag::Replace => {
+                let old_len = op.old_range().len();
+                let new_len = op.new_range().len();
+                let max_len = old_len.max(new_len);
+                for k in 0..max_len {
+                    let b_opt = (k < old_len).then(|| &base_raw[op.old_range().start + k]);
+                    let m_opt = (k < new_len).then(|| &mod_raw[op.new_range().start + k]);
+                    let (mod_hl, base_hl) = match (b_opt, m_opt) {
+                        (Some(b), Some(m)) => intra_line_highlights(b, m),
+                        _ => (Vec::new(), Vec::new()),
+                    };
+                    let kind = match (b_opt, m_opt) {
+                        (Some(_), Some(_)) => TwoWayRowKind::Modified,
+                        (Some(_), None) => TwoWayRowKind::Removed,
+                        (None, Some(_)) => TwoWayRowKind::Added,
+                        (None, None) => continue,
+                    };
+                    let base_cell = match b_opt {
+                        Some(text) => {
+                            let c = AlignedCell::Line {
+                                lineno: base_ln,
+                                text: text.clone(),
+                                highlights: base_hl,
+                            };
+                            base_ln += 1;
+                            removed += 1;
+                            c
+                        }
+                        None => AlignedCell::Ghost,
+                    };
+                    let mod_cell = match m_opt {
+                        Some(text) => {
+                            let c = AlignedCell::Line {
+                                lineno: mod_ln,
+                                text: text.clone(),
+                                highlights: mod_hl,
+                            };
+                            mod_ln += 1;
+                            added += 1;
+                            c
+                        }
+                        None => AlignedCell::Ghost,
+                    };
+                    rows.push(TwoWayDiffRow {
+                        kind,
+                        base: base_cell,
+                        modified: mod_cell,
+                    });
+                }
+            }
+        }
+    }
+
+    (rows, added, removed)
+}

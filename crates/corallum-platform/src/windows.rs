@@ -90,10 +90,11 @@ impl PlatformServices for WindowsPlatformServices {
     }
 
     fn reveal_in_file_manager(&self, path: &Path) -> Result<(), PlatformError> {
-        if !path.exists() {
+        let resolved = self.normalize_repo_path(path);
+        if !resolved.exists() {
             return Err(PlatformError::NotFound(path.to_path_buf()));
         }
-        let (program, args) = explorer_invocation(path, path.is_dir());
+        let (program, args) = explorer_invocation(&resolved, resolved.is_dir());
         let mut command = Command::new(&program);
         command
             .args(&args)
@@ -434,7 +435,12 @@ fn explorer_invocation(path: &Path, is_dir: bool) -> (String, Vec<String>) {
     let explorer = std::env::var("SystemRoot")
         .map(|root| format!(r"{root}\explorer.exe"))
         .unwrap_or_else(|_| "explorer.exe".to_string());
-    let target = path.display().to_string();
+    // Explorer's `/select,` parser requires native separators; mixed
+    // forward-slash paths (as produced by git status paths) make it jump to
+    // the wrong location or report that the file cannot be found.
+    let target = strip_extended_prefix(path)
+        .to_string_lossy()
+        .replace('/', r"\");
     let arg = if is_dir {
         target
     } else {
@@ -571,6 +577,14 @@ mod tests {
         let dir = Path::new(r"D:\work\repo");
         let (_, args) = explorer_invocation(dir, true);
         assert_eq!(args, vec![r"D:\work\repo".to_string()]);
+
+        // Git status paths use `/`; explorer `/select,` needs `\`.
+        let mixed = Path::new(r"D:\work\repo\conflict_demo/b/deep/file.txt");
+        let (_, args) = explorer_invocation(mixed, false);
+        assert_eq!(
+            args,
+            vec![r"/select,D:\work\repo\conflict_demo\b\deep\file.txt".to_string()]
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ use corallum_workspace::{
 use gpui_kit::{App, AppContext as _, Entity, Global, WeakEntity};
 use uuid::Uuid;
 
+use crate::refresh_scheduler::RefreshScheduler;
 use crate::repo_entity::RepoEntity;
 
 /// Process-wide application state stored as a GPUI global.
@@ -59,6 +60,9 @@ pub struct AppState {
     pub update_in_progress: bool,
     /// Live progress or error message shown inside the update banner.
     pub update_installing_msg: Option<String>,
+    /// Global concurrency gate for full (`RefreshScope::ALL`) repository
+    /// refreshes, prioritizing the active repository.
+    pub refresh_scheduler: RefreshScheduler,
 }
 
 impl Global for AppState {}
@@ -74,6 +78,7 @@ impl AppState {
         let recent = RecentReposStore::load(&config_dir);
         let workspaces = WorkspaceStore::load(&config_dir);
         let config = ConfigStore::load_or_create_default(&app_config_dir);
+        let refresh_max_concurrency = config.config().effective_refresh_max_concurrency();
         let detected_tools = platform.detect_external_tools();
 
         let active_workspace_id = recent
@@ -107,6 +112,7 @@ impl AppState {
             update_status_msg: None,
             update_in_progress: false,
             update_installing_msg: None,
+            refresh_scheduler: RefreshScheduler::new(refresh_max_concurrency),
         });
     }
 
@@ -172,10 +178,15 @@ impl AppState {
     }
 
     /// Resolve the configured external 3-way merge tool `(program, arg_template)`.
+    ///
+    /// Returns `None` when built-in merge is selected (`preset_id` is `"none"` or
+    /// empty with no custom `program`).
     pub fn resolve_merge_tool(cx: &App) -> Option<(PathBuf, Vec<String>)> {
         let state = cx.global::<Self>();
         let setting = &state.config.config().external_merge_tool;
-        if setting.preset_id == "none" {
+        if setting.preset_id == "none"
+            || (setting.preset_id.trim().is_empty() && setting.program.trim().is_empty())
+        {
             return None;
         }
         if !setting.program.trim().is_empty() {
@@ -191,14 +202,10 @@ impl AppState {
             };
             return Some((PathBuf::from(setting.program.trim()), args));
         }
-        let preset = if !setting.preset_id.is_empty() {
-            state
-                .detected_tools
-                .iter()
-                .find(|t| t.supports_merge && t.id == setting.preset_id)
-        } else {
-            state.detected_tools.iter().find(|t| t.supports_merge)
-        }?;
+        let preset = state
+            .detected_tools
+            .iter()
+            .find(|t| t.supports_merge && t.id == setting.preset_id)?;
         let args = if setting.args.is_empty() {
             preset.merge_args.clone()
         } else {
@@ -264,7 +271,8 @@ impl AppState {
             let _ = state.recent.save();
         }
         if initial_refresh {
-            entity.update(cx, |repo, cx| repo.refresh(RefreshScope::ALL, cx));
+            // User-opened repositories are prioritized like the active tab.
+            entity.update(cx, |repo, cx| repo.refresh_priority(RefreshScope::ALL, cx));
         }
         Ok(entity)
     }

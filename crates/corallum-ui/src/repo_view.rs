@@ -14,6 +14,7 @@ mod inspector_tabs;
 mod interactive_rebase;
 mod lfs_flow_dialogs;
 mod merge_view;
+mod merge_window;
 mod pre_commit_dialog;
 mod reflog;
 mod sidebar;
@@ -2244,6 +2245,7 @@ impl RepoView {
 
         let runner = AppState::runner(cx);
         let root = self.repo.read(cx).root.clone();
+        let pull_autostash = AppState::get(cx).config.config().pull_autostash;
         let (progress_tx, progress_rx) = std::sync::mpsc::channel::<String>();
         let progress_tx = Arc::new(std::sync::Mutex::new(progress_tx));
 
@@ -2298,9 +2300,14 @@ impl RepoView {
                         RemoteOp::Fetch => {
                             ops::fetch(&runner, &root, None, Some(&token), on_progress)
                         }
-                        RemoteOp::Pull => {
-                            ops::pull(&runner, &root, None, Some(&token), on_progress)
-                        }
+                        RemoteOp::Pull => ops::pull_with_options(
+                            &runner,
+                            &root,
+                            None,
+                            pull_autostash,
+                            Some(&token),
+                            on_progress,
+                        ),
                         RemoteOp::Push => {
                             ops::push(&runner, &root, None, None, false, Some(&token), on_progress)
                         }

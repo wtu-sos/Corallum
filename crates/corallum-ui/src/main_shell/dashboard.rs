@@ -47,6 +47,7 @@ impl MainShell {
         self.batch_last_was_pull = is_pull;
         let runner = AppState::runner(cx);
         let ff_only = self.batch_ff_only;
+        let pull_autostash = AppState::get(cx).config.config().pull_autostash;
         cx.spawn(async move |this, cx| {
             let report: BatchReport = cx
                 .background_executor()
@@ -56,6 +57,7 @@ impl MainShell {
                             runner,
                             &targets,
                             ff_only,
+                            pull_autostash,
                             DEFAULT_BATCH_CONCURRENCY,
                             None,
                             None,

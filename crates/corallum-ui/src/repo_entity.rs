@@ -322,6 +322,12 @@ pub struct RepoEntity {
     meta_lane: RefreshLaneState,
     /// Whether the next `Meta` refs refresh should invalidate cached remote refs.
     pending_invalidate_refs: bool,
+    /// Whether this entity currently holds a slot in the global full-refresh
+    /// scheduler (released once all lanes and meta probes finish).
+    holds_refresh_slot: bool,
+    /// Number of detached meta probe tasks (branch tracking / submodule
+    /// status) still running for the current refresh burst.
+    pending_meta_probes: usize,
     /// Bumped every time a refresh or page append completes, so views can
     /// react to changes in a single comparison.
     pub revision: u64,
@@ -380,6 +386,8 @@ impl RepoEntity {
             status_lane: RefreshLaneState::default(),
             meta_lane: RefreshLaneState::default(),
             pending_invalidate_refs: false,
+            holds_refresh_slot: false,
+            pending_meta_probes: 0,
             revision: 0,
             status_revision: 0,
             refs_revision: 0,
@@ -540,9 +548,23 @@ impl RepoEntity {
         cx.notify();
     }
 
-    fn sync_refreshing_flag(&mut self) {
+    fn sync_refreshing_flag(&mut self, cx: &mut Context<Self>) {
         self.refreshing =
             self.graph_lane.in_flight || self.status_lane.in_flight || self.meta_lane.in_flight;
+        // Release the global full-refresh slot only once all lanes, any queued
+        // lane work, and detached meta probes have finished.
+        let has_pending_lane_work = !self.graph_lane.pending.is_empty()
+            || !self.status_lane.pending.is_empty()
+            || !self.meta_lane.pending.is_empty();
+        if self.holds_refresh_slot
+            && !self.refreshing
+            && !has_pending_lane_work
+            && self.pending_meta_probes == 0
+        {
+            self.holds_refresh_slot = false;
+            let key = self.repo_key.clone();
+            crate::refresh_scheduler::release_refresh_slot(cx, &key);
+        }
     }
 
     fn finish_lane_update(&mut self, cx: &mut Context<Self>) {
@@ -556,12 +578,73 @@ impl RepoEntity {
     /// Schedule a scoped refresh. Work is split across independent concurrent
     /// lanes (`Graph`, `Status`, `Meta`) so the commit graph renders without
     /// waiting for working-tree status, refs, stashes, or submodules.
+    ///
+    /// Full refreshes (`RefreshScope::ALL`) are routed through the global
+    /// concurrency scheduler; repositories that were already loaded (e.g. the
+    /// user clicked Refresh or performed a Git action) are prioritized so they
+    /// start immediately.
     pub fn refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        let priority = self.loaded_once;
+        self.refresh_with_priority(scope, priority, cx);
+    }
+
+    /// Schedule a full refresh prioritized as the active repository: it starts
+    /// immediately and holds back other queued background full refreshes until
+    /// it finishes.
+    pub fn refresh_priority(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        self.refresh_with_priority(scope, true, cx);
+    }
+
+    /// Schedule a background full refresh that respects the global
+    /// concurrency limit and any active prioritized repository.
+    pub fn refresh_background(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        self.refresh_with_priority(scope, false, cx);
+    }
+
+    fn refresh_with_priority(
+        &mut self,
+        scope: RefreshScope,
+        priority: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if scope == RefreshScope::ALL {
+            let key = self.repo_key.clone();
+            let decision = {
+                let state = cx.global_mut::<AppState>();
+                let AppState {
+                    refresh_scheduler,
+                    registry,
+                    ..
+                } = state;
+                refresh_scheduler
+                    .prune_dead(|k| registry.get(k).and_then(|w| w.upgrade()).is_some());
+                refresh_scheduler.request_full(&key, scope, priority)
+            };
+            match decision {
+                crate::refresh_scheduler::FullRefreshDecision::StartNow { already_active } => {
+                    if !already_active {
+                        self.holds_refresh_slot = true;
+                    }
+                    self.refresh_inner(scope, true, cx);
+                }
+                crate::refresh_scheduler::FullRefreshDecision::Queued => {
+                    // Will be started by the scheduler via
+                    // `begin_scheduled_refresh` once a slot is available.
+                }
+            }
+            return;
+        }
+        self.refresh_inner(scope, true, cx);
+    }
+
+    /// Start a full refresh granted by the global scheduler.
+    pub(crate) fn begin_scheduled_refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        self.holds_refresh_slot = true;
         self.refresh_inner(scope, true, cx);
     }
 
     /// Schedule a scoped refresh originating from the filesystem watcher (does
-    /// not stamp `last_local_refresh`).
+    /// not stamp `last_local_refresh` and bypasses the full-refresh queue).
     pub fn refresh_from_watcher(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
         self.refresh_inner(scope, false, cx);
     }
@@ -620,11 +703,12 @@ impl RepoEntity {
         self.graph_lane.pending = RefreshScope::NONE;
         self.graph_lane.in_flight = true;
         self.graph_lane.generation = self.graph_lane.generation.wrapping_add(1);
-        self.sync_refreshing_flag();
+        self.sync_refreshing_flag(cx);
         let generation = self.graph_lane.generation;
         let gix_cache = AppState::gix_cache(cx);
         let root = self.root.clone();
         let repo_key = self.repo_key.clone();
+        let slot_key = self.repo_key.clone();
         let graph_filter = self.graph_filter.clone();
 
         cx.spawn(async move |this, cx| {
@@ -634,7 +718,7 @@ impl RepoEntity {
                     async move { compute_graph_refresh(root, repo_key, graph_filter, gix_cache) },
                 )
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let updated = this.update(cx, |this, cx| {
                 this.graph_lane.in_flight = false;
                 if this.graph_lane.generation == generation {
                     this.graph_loading = false;
@@ -682,7 +766,7 @@ impl RepoEntity {
                     }
                     this.finish_lane_update(cx);
                 }
-                this.sync_refreshing_flag();
+                this.sync_refreshing_flag(cx);
                 if !this.graph_lane.pending.is_empty() {
                     this.start_graph_lane(cx);
                 } else {
@@ -690,6 +774,10 @@ impl RepoEntity {
                 }
                 cx.notify();
             });
+            if updated.is_err() {
+                // Entity dropped mid-refresh: release its scheduler slot.
+                cx.update(|cx| crate::refresh_scheduler::abort_refresh_slot(cx, &slot_key));
+            }
         })
         .detach();
     }
@@ -702,8 +790,9 @@ impl RepoEntity {
         self.status_lane.pending = RefreshScope::NONE;
         self.status_lane.in_flight = true;
         self.status_lane.generation = self.status_lane.generation.wrapping_add(1);
-        self.sync_refreshing_flag();
+        self.sync_refreshing_flag(cx);
         let generation = self.status_lane.generation;
+        let slot_key = self.repo_key.clone();
         let runner = AppState::runner(cx);
         let root = self.root.clone();
         let git_dir = self.git_dir.clone();
@@ -720,7 +809,7 @@ impl RepoEntity {
                     compute_status_refresh(scope, root, git_dir, untracked_flag, runner)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let updated = this.update(cx, |this, cx| {
                 this.status_lane.in_flight = false;
                 if this.status_lane.generation == generation {
                     let mut error: Option<String> = None;
@@ -743,12 +832,15 @@ impl RepoEntity {
                     }
                     this.finish_lane_update(cx);
                 }
-                this.sync_refreshing_flag();
+                this.sync_refreshing_flag(cx);
                 if !this.status_lane.pending.is_empty() {
                     this.start_status_lane(cx);
                 }
                 cx.notify();
             });
+            if updated.is_err() {
+                cx.update(|cx| crate::refresh_scheduler::abort_refresh_slot(cx, &slot_key));
+            }
         })
         .detach();
     }
@@ -763,8 +855,9 @@ impl RepoEntity {
         self.meta_lane.pending = RefreshScope::NONE;
         self.meta_lane.in_flight = true;
         self.meta_lane.generation = self.meta_lane.generation.wrapping_add(1);
-        self.sync_refreshing_flag();
+        self.sync_refreshing_flag(cx);
         let generation = self.meta_lane.generation;
+        let slot_key = self.repo_key.clone();
         let gix_cache = AppState::gix_cache(cx);
         let runner = AppState::runner(cx);
         let root = self.root.clone();
@@ -774,10 +867,12 @@ impl RepoEntity {
         // Spawn slow CLI metadata probes (`for-each-ref` tracking and `git submodule status`)
         // independently so they never block in-process `gix` refs/HEAD/badges rendering.
         if scope.contains(RefreshScope::REFS) {
+            self.pending_meta_probes += 1;
             let runner_trk = runner.clone();
             let root_trk = root.clone();
             let key_trk = repo_key.clone();
             let gix_trk = gix_cache.clone();
+            let probe_key = slot_key.clone();
             cx.spawn(async move |this, cx| {
                 let repo_label = root_trk
                     .file_name()
@@ -803,7 +898,10 @@ impl RepoEntity {
                         list_branch_tracking(&runner_trk, &root_trk).map_err(|err| err.to_string())
                     })
                     .await;
-                let _ = this.update(cx, |this, cx| {
+                let updated = this.update(cx, |this, cx| {
+                    if this.pending_meta_probes > 0 {
+                        this.pending_meta_probes -= 1;
+                    }
                     if this.meta_lane.generation == generation
                         && let Ok(value) = res
                     {
@@ -811,7 +909,11 @@ impl RepoEntity {
                         this.refs_revision = this.refs_revision.wrapping_add(1);
                         this.finish_lane_update(cx);
                     }
+                    this.sync_refreshing_flag(cx);
                 });
+                if updated.is_err() {
+                    cx.update(|cx| crate::refresh_scheduler::abort_refresh_slot(cx, &probe_key));
+                }
             })
             .detach();
         }
@@ -831,8 +933,10 @@ impl RepoEntity {
                         self.meta_revision = self.meta_revision.wrapping_add(1);
                     }
                 }
+                self.pending_meta_probes += 1;
                 let runner_sub = runner.clone();
                 let root_sub = root.clone();
+                let probe_key = slot_key.clone();
                 cx.spawn(async move |this, cx| {
                     let repo_label = root_sub
                         .file_name()
@@ -849,7 +953,10 @@ impl RepoEntity {
                             list_submodules(&runner_sub, &root_sub).map_err(|err| err.to_string())
                         })
                         .await;
-                    let _ = this.update(cx, |this, cx| {
+                    let updated = this.update(cx, |this, cx| {
+                        if this.pending_meta_probes > 0 {
+                            this.pending_meta_probes -= 1;
+                        }
                         if this.meta_lane.generation == generation
                             && let Ok(value) = res
                         {
@@ -857,12 +964,19 @@ impl RepoEntity {
                             this.meta_revision = this.meta_revision.wrapping_add(1);
                             this.finish_lane_update(cx);
                         }
+                        this.sync_refreshing_flag(cx);
                     });
+                    if updated.is_err() {
+                        cx.update(|cx| {
+                            crate::refresh_scheduler::abort_refresh_slot(cx, &probe_key)
+                        });
+                    }
                 })
                 .detach();
             }
         }
 
+        let meta_slot_key = slot_key;
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
@@ -877,7 +991,7 @@ impl RepoEntity {
                     )
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
+            let updated = this.update(cx, |this, cx| {
                 this.meta_lane.in_flight = false;
                 if this.meta_lane.generation == generation {
                     let mut errors = Vec::new();
@@ -973,12 +1087,15 @@ impl RepoEntity {
                         );
                     }
                 }
-                this.sync_refreshing_flag();
+                this.sync_refreshing_flag(cx);
                 if !this.meta_lane.pending.is_empty() {
                     this.start_meta_lane(cx);
                 }
                 cx.notify();
             });
+            if updated.is_err() {
+                cx.update(|cx| crate::refresh_scheduler::abort_refresh_slot(cx, &meta_slot_key));
+            }
         })
         .detach();
     }
